@@ -1,0 +1,68 @@
+src/components/AdminPanel.tsx:                    value={localStorage.getItem('CUSTOM_GEMINI_API_KEY') || ''}
+src/components/AdminPanel.tsx:                    value={gradDate.slice(0, 16)}
+src/components/AdminPanel.tsx:                      value={newCourseTitle}
+src/components/AdminPanel.tsx:                      value={newCourseDesc}
+src/components/AdminPanel.tsx:                      value={bulkTargetParentId}
+src/components/AdminPanel.tsx:                          <option key={l.id} value={l.id}>{l.title}</option>
+src/components/AdminPanel.tsx:                          value={newLessonTitle}
+src/components/AdminPanel.tsx:                          value={newLessonVideoUrl}
+src/components/AdminPanel.tsx:                          value={newLessonImageUrl}
+src/components/AdminPanel.tsx:                          value={newLessonContent}
+src/components/AdminPanel.tsx:                            value={newLessonStoryTitle}
+src/components/AdminPanel.tsx:                            value={newLessonStoryContent}
+src/components/AdminPanel.tsx:                              value={newLessonStoryTranslation}
+src/components/AdminPanel.tsx:                            value={newLessonParentId}
+src/components/AdminPanel.tsx:                                <option key={l.id} value={l.id}>{l.title}</option>
+src/components/AdminPanel.tsx:                          value={newTestTitle}
+src/components/AdminPanel.tsx:                value={answerKeyInput}
+src/components/AdminPanel.tsx:          value={text}
+src/components/AdminPanel.tsx:              value={opt}
+src/components/AdminPanel.tsx:          value={explanation}
+src/components/GraduationWall.tsx:            <CountdownUnit value={timeLeft.days} label="GÜN" />
+src/components/GraduationWall.tsx:            <CountdownUnit value={timeLeft.hours} label="SAAT" />
+src/components/GraduationWall.tsx:            <CountdownUnit value={timeLeft.minutes} label="DAKİKA" />
+src/components/GraduationWall.tsx:            <CountdownUnit value={timeLeft.seconds} label="SANİYE" />
+src/components/GraduationWall.tsx:              value={newPost}
+src/components/GraduationWall.tsx:                  value={newComment}
+src/components/GraduationWall.tsx:            value={replyText}
+src/components/LessonView.tsx:                          value={manualText}
+src/components/LessonView.tsx:                            value={aiConfig.testTitle}
+src/components/LessonView.tsx:                          value={aiConfig.count}
+src/components/LessonView.tsx:                          {[5, 10, 15, 20, 30].map(v => <option key={v} value={v}>{v} Adet</option>)}
+src/components/LessonView.tsx:                              value={aiConfig.examType}
+src/components/LessonView.tsx:                              {EXAM_TYPES.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+src/components/LessonView.tsx:                              value={aiConfig.style}
+src/components/LessonView.tsx:                              {QUESTION_STYLES.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+src/components/LessonView.tsx:                          value={aiConfig.modelId}
+src/components/LessonView.tsx:                          {UPLOADER_MODELS.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+src/components/LessonView.tsx:                                value={newTestTitle}
+src/components/LessonView.tsx:                                value={newTestTitle}
+src/components/LessonView.tsx:                                  value={newCardTitle}
+src/components/LessonView.tsx:                                  value={newMnemonicTitle}
+src/components/LessonView.tsx:                        value={speechRate}
+src/components/LessonView.tsx:                        value={storyTargetLang}
+src/components/LessonView.tsx:                                          value={selectionTranslation}
+src/components/LessonView.tsx:                                                  <Reorder.Item key={tile.id} value={tile} className="cursor-grab active:cursor-grabbing w-full">
+src/components/QuestionUploader.tsx:                    value={aiQuestionCount}
+src/components/QuestionUploader.tsx:                value={youtubeUrl}
+src/components/QuestionUploader.tsx:          value={jsonInput}
+src/components/QuestionUploader.tsx:                                value={q.front || ""} 
+src/components/QuestionUploader.tsx:                                value={q.back || ""} 
+src/components/QuestionUploader.tsx:                                value={q.title || ""} 
+src/components/QuestionUploader.tsx:                                value={q.code || ""} 
+src/components/QuestionUploader.tsx:                                value={q.description || ""} 
+src/components/QuestionUploader.tsx:                          value={editingText}
+src/components/SelfImprovementWorkshop.tsx:                      <input value={newTitle} onChange={e => setNewTitle(e.target.value)} placeholder="Kart Başlığı" className="w-full p-3 border rounded-xl" />
+src/components/SelfImprovementWorkshop.tsx:                      <input value={newFront} onChange={e => setNewFront(e.target.value)} placeholder="Ön yüz (Soru/Şifre)" className="w-full p-3 border rounded-xl" />
+src/components/SelfImprovementWorkshop.tsx:                      <input value={newBack} onChange={e => setNewBack(e.target.value)} placeholder="Arka yüz (Cevap)" className="w-full p-3 border rounded-xl" />
+src/components/SelfImprovementWorkshop.tsx:                      <select value={newType} onChange={e => setNewType(e.target.value as any)} className="w-full p-3 border rounded-xl">
+src/components/SelfImprovementWorkshop.tsx:                <input value={newTitle} onChange={e => setNewTitle(e.target.value)} placeholder="Kart Başlığı" className="w-full p-3 border rounded-xl" />
+src/components/SelfImprovementWorkshop.tsx:                <input value={newFront} onChange={e => setNewFront(e.target.value)} placeholder="Ön yüz (Soru/Şifre)" className="w-full p-3 border rounded-xl" />
+src/components/SelfImprovementWorkshop.tsx:                <input value={newBack} onChange={e => setNewBack(e.target.value)} placeholder="Arka yüz (Cevap)" className="w-full p-3 border rounded-xl" />
+src/components/SelfImprovementWorkshop.tsx:                <select value={newType} onChange={e => setNewType(e.target.value as any)} className="w-full p-3 border rounded-xl">
+src/components/TestPlayer.tsx:                      value={chatInput}
+src/components/UserAccessManager.tsx:            value={searchTerm}
+src/components/VocabularyManager.tsx:                    value={(editingId ? vocabulary.find(v => v.id === editingId)?.word : newWord.word) || ""}
+src/components/VocabularyManager.tsx:                    value={(editingId ? vocabulary.find(v => v.id === editingId)?.translation : newWord.translation) || ""}
+src/components/VocabularyManager.tsx:                    value={(editingId ? vocabulary.find(v => v.id === editingId)?.example : newWord.example) || ""}
+src/components/VocabularyManager.tsx:                  value={bulkText}

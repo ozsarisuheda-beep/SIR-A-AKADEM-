@@ -1,0 +1,5 @@
+{
+  "name": "SIRCA AKADEMI",
+  "description": "Dersler, interaktif testler, SIRÇA AI asistanı ve gelişmiş yönetici paneli içeren kapsamlı eğitim platformu.",
+  "requestFramePermissions": ["microphone"]
+}

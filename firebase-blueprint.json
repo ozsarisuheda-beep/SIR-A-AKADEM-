@@ -1,0 +1,380 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Uygulama kullanıcısı",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "user"] }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Ders kategorisi",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title"]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "Ders içeriği",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" }
+      },
+      "required": ["courseId", "title"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Test sorusu",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "text": { "type": "string" },
+        "options": { "type": "array", "items": { "type": "string" } },
+        "correctAnswer": { "type": "integer" },
+        "explanation": { "type": "string" },
+        "pinnedAIResponse": { "type": "string" }
+      },
+      "required": ["courseId", "lessonId", "text", "options", "correctAnswer"]
+    },
+    "GlobalVocabulary": {
+      "title": "GlobalVocabulary",
+      "description": "Tüm uygulama genelinde paylaşılan kelime kartı",
+      "type": "object",
+      "properties": {
+        "word": { "type": "string" },
+        "translation": { "type": "string" },
+        "example": { "type": "string" },
+        "order": { "type": "integer" },
+        "showInWorkshop": { "type": "boolean" },
+        "showInTests": { "type": "boolean" }
+      },
+      "required": ["word", "translation"]
+    },
+    "UserAccess": {
+      "title": "Access",
+      "description": "Kullanıcı erişim yetkisi",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "courseId": { "type": "string" },
+        "granted": { "type": "boolean" }
+      },
+      "required": ["userId", "courseId", "granted"]
+    },
+    "Vocabulary": {
+      "title": "Vocabulary",
+      "description": "Kelime kartı",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "word": { "type": "string" },
+        "translation": { "type": "string" },
+        "example": { "type": "string" },
+        "category": { "type": "string" },
+        "order": { "type": "integer" }
+      },
+      "required": ["courseId", "lessonId", "word", "translation"]
+    },
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Öğrenci ilerleme özeti",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "lastLessonId": { "type": "string" },
+        "lastLessonTitle": { "type": "string" },
+        "lastCourseId": { "type": "string" },
+        "lastCourseTitle": { "type": "string" },
+        "lastAccessedAt": { "type": "string", "format": "date-time" },
+        "totalStudyTimeMinutes": { "type": "integer" }
+      },
+      "required": ["uid", "email", "lastAccessedAt"]
+    },
+    "UserActivity": {
+      "title": "UserActivity",
+      "description": "Günlük çalışma süresi",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "date": { "type": "string" },
+        "studyTimeMinutes": { "type": "integer" }
+      },
+      "required": ["userId", "date", "studyTimeMinutes"]
+    },
+    "UserTestResult": {
+      "title": "UserTestResult",
+      "description": "Test sonuçları",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "testId": { "type": "string" },
+        "courseTitle": { "type": "string" },
+        "lessonTitle": { "type": "string" },
+        "testTitle": { "type": "string" },
+        "totalQuestions": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "incorrectCount": { "type": "integer" },
+        "score": { "type": "integer" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "lessonId", "score", "completedAt"]
+    },
+    "Test": {
+      "title": "Test",
+      "description": "Ders altındaki interaktif test",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "title": { "type": "string" },
+        "order": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "lessonId", "title"]
+    },
+    "Flashcard": {
+      "title": "Flashcard",
+      "description": "Öğrenme kartı (Ön/Arka)",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "front": { "type": "string" },
+        "back": { "type": "string" },
+        "order": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "lessonId", "front", "back"]
+    },
+    "Mnemonic": {
+      "title": "Mnemonic",
+      "description": "Şifreli Öğrenme / Hafıza Tekniği Kartı",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "title": { "type": "string" },
+        "code": { "type": "string" },
+        "description": { "type": "string" },
+        "order": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "lessonId", "title", "code", "description"]
+    },
+    "GraduationPost": {
+      "title": "GraduationPost",
+      "description": "Mezuniyet duvarı paylaşımı/tweet",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userDisplayName": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "likes": { "type": "object", "additionalProperties": { "type": "boolean" } },
+        "likeCount": { "type": "integer" }
+      },
+      "required": ["userId", "content", "createdAt"]
+    },
+    "GraduationComment": {
+      "title": "GraduationComment",
+      "description": "Paylaşım veya yorum altındaki yorum/yanıt",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userDisplayName": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "postId": { "type": "string" },
+        "parentCommentId": { "type": "string" },
+        "likes": { "type": "object", "additionalProperties": { "type": "boolean" } },
+        "likeCount": { "type": "integer" }
+      },
+      "required": ["userId", "content", "createdAt", "postId"]
+    },
+    "AppSetting": {
+      "title": "AppSetting",
+      "description": "Uygulama genel ayarları (örn. Mezuniyet Tarihi)",
+      "type": "object",
+      "properties": {
+        "value": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["value"]
+    },
+    "GraduationActivityLog": {
+      "title": "GraduationActivityLog",
+      "description": "Mezuniyet duvarındaki her aktivite (post/yorum) için log kaydı",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["post", "comment"] },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "userId", "createdAt"]
+    },
+    "QuestionDiscussionComment": {
+      "title": "QuestionDiscussionComment",
+      "description": "Soru altındaki sosyal tartışma mesajı",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userDisplayName": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "questionId": { "type": "string" },
+        "parentCommentId": { "type": "string" },
+        "likes": { "type": "object", "additionalProperties": { "type": "boolean" } },
+        "likeCount": { "type": "integer" },
+        "isAiResponse": { "type": "boolean" },
+        "isAiInvite": { "type": "boolean" },
+        "mentions": { "type": "array", "items": { "type": "string" } },
+        "repostedFromId": { "type": "string" }
+      },
+      "required": ["userId", "content", "createdAt", "questionId"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Kullanıcı bildirimleri",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "type": { "type": "string", "enum": ["reply", "mention", "new_comment", "system"] },
+        "content": { "type": "string" },
+        "relatedId": { "type": "string" },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "content", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/global_vocabulary/{vocabId}": {
+      "schema": "GlobalVocabulary",
+      "description": "Küresel kelime listesi"
+    },
+    "/notifications/{notificationId}": {
+      "schema": "Notification",
+      "description": "Kullanıcı bazlı bildirimler"
+    },
+    "/question_discussions/{questionId}/comments/{commentId}": {
+      "schema": "QuestionDiscussionComment",
+      "description": "Her soru için özel sosyal tartışma alanı"
+    },
+    "/graduation_activity_log/{logId}": {
+      "schema": "GraduationActivityLog",
+      "description": "Bildirimleri saymak için merkezi log"
+    },
+    "/settings/{settingId}": {
+      "schema": "AppSetting",
+      "description": "Sistem ayarları"
+    },
+    "/graduation_posts/{postId}": {
+      "schema": "GraduationPost",
+      "description": "Mezuniyet duvarındaki ana paylaşımlar"
+    },
+    "/graduation_posts/{postId}/comments/{commentId}": {
+      "schema": "GraduationComment",
+      "description": "Paylaşımların altındaki yorumlar ve alt yorumlar"
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Kullanıcı profilleri"
+    },
+    "/courses/{courseId}": {
+      "schema": "Course",
+      "description": "Dersler"
+    },
+    "/courses/{courseId}/lessons/{lessonId}": {
+      "schema": "Lesson",
+      "description": "Derslerin altındaki konular"
+    },
+    "/courses/{courseId}/lessons/{lessonId}/questions/{questionId}": {
+      "schema": "Question",
+      "description": "Ders konularının soruları"
+    },
+    "/courses/{courseId}/lessons/{lessonId}/vocabulary/{vocabId}": {
+      "schema": "Vocabulary",
+      "description": "Ders konularının kelimeleri"
+    },
+    "/courses/{courseId}/lessons/{lessonId}/tests/{testId}": {
+      "schema": "Test",
+      "description": "Ders konularının interaktif testleri"
+    },
+    "/courses/{courseId}/lessons/{lessonId}/flashcards/{cardId}": {
+      "schema": "Flashcard",
+      "description": "Ders konularının flashcardları"
+    },
+    "/courses/{courseId}/lessons/{lessonId}/mnemonics/{mnemonicId}": {
+      "schema": "Mnemonic",
+      "description": "Ders konularının şifreli öğrenme kartları"
+    },
+    "/courses/{courseId}/lessons/{lessonId}/questions/{questionId}/user_chats/{userId}/messages/{messageId}": {
+      "schema": "object",
+      "description": "Kullanıcının belirli bir soru üzerine AI ile olan yazışmaları"
+    },
+    "/system_metadata/{docId}": {
+      "schema": "object",
+      "description": "İçerik versiyonları ve sistem takibi için kullanılan meta veri"
+    },
+    "/users/{userId}/access/{courseId}": {
+      "schema": "Access",
+      "description": "Kullanıcı bazlı ders erişim yetkileri"
+    },
+    "/user_progress/{userId}": {
+      "schema": "UserProgress",
+      "description": "Kullanıcı ilerleme özetleri"
+    },
+    "/user_activity/{activityId}": {
+      "schema": "UserActivity",
+      "description": "Günlük çalışma aktiviteleri"
+    },
+    "/user_test_results/{resultId}": {
+      "schema": "UserTestResult",
+      "description": "Test sonuç kayıtları"
+    },
+    "/users/{userId}/wrongAnswers/{questionId}": {
+      "schema": "Question",
+      "description": "Kullanıcının yanlış cevapladığı ve tekrar etmesi gereken sorular"
+    },
+    "/user_wrong_answers/{compositeId}": {
+      "schema": "object",
+      "description": "Kullanıcının ders bazlı yanlış cevapladığı soruların özeti"
+    },
+    "/user_wrong_answers/{compositeId}/questions/{questionId}": {
+      "schema": "Question",
+      "description": "Kullanıcının belirli bir derste yanlış cevapladığı sorular"
+    },
+    "/user_test_states/{stateId}": {
+      "schema": "object",
+      "description": "Kullanıcının devam eden testlerindeki cevapları"
+    },
+    "/analytics_question_stats/{questionId}": {
+      "schema": "object",
+      "description": "Soruların genel başarı istatistikleri (wrongCount, totalCount)"
+    },
+    "/course_analytics_summaries/{courseId}": {
+      "schema": "object",
+      "description": "Ders bazlı analiz özetleri (en çok yanlış yapılanlar listesi)"
+    }
+  }
+}
