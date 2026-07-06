@@ -40,10 +40,42 @@ export const getRandomVocab = (count: number, courseId?: string, lessonId?: stri
   return shuffled.slice(0, count);
 };
 
+export async function fetchExistingCourseQuestions(courseId: string): Promise<any[]> {
+  try {
+    if (!courseId) return [];
+    const lessonsRef = collection(db, 'courses', courseId, 'lessons');
+    const lessonsSnap = await getDocs(lessonsRef);
+    const lessonIds = lessonsSnap.docs.map(doc => doc.id);
+    if (lessonIds.length === 0) return [];
+    
+    const allQuestionTexts: any[] = [];
+    await Promise.all(lessonIds.map(async (lessonId) => {
+      try {
+        const qRef = collection(db, 'courses', courseId, 'lessons', lessonId, 'questions');
+        const qSnap = await getDocs(qRef);
+        qSnap.docs.forEach(docSnap => {
+          const data = docSnap.data();
+          if (data && data.text) {
+            allQuestionTexts.push({ id: docSnap.id, ...data });
+          }
+        });
+      } catch (innerErr) {
+        console.warn(`Error fetching questions for lesson ${lessonId}:`, innerErr);
+      }
+    }));
+    return allQuestionTexts;
+  } catch (error) {
+    console.error("fetchExistingCourseQuestions error:", error);
+    return [];
+  }
+}
+
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+  localCache: persistentLocalCache({
+    tabManager: persistentMultipleTabManager()
+  })
 }, firebaseConfig.firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -90,10 +122,11 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   if (errInfo.error.includes('Quota limit exceeded') || errInfo.error.includes('Quota exceeded') || errInfo.error.includes('quota') || errInfo.error.includes('RESOURCE_EXHAUSTED') || errInfo.error.includes('429')) {
     console.warn('Firestore Quota Exceeded: ', errString);
     if (!isQuotaExceeded) {
-      isQuotaExceeded = true;
+    // isQuotaExceeded = true; // Disabled to remove obstacles
       window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: errInfo }));
     }
-    return;
+    // We do NOT return here to remove the quota obstacles as requested by user
+    // return;
   }
   if (errInfo.error.includes('offline') || errInfo.error.includes('unavailable') || errInfo.error.includes('failed-precondition')) {
     console.warn('Firestore Connection Issue: ', errString);
@@ -157,10 +190,10 @@ export const getGlobalContentVersion = async (force: boolean = false): Promise<n
     return memoryCachedGlobalVersion.version;
   }
 
-  // 2. Local Storage Cache - 1 hour check interval for global version for students
+  // 2. Local Storage Cache - 5 minutes check interval for global version for students
   const cachedVersion = parseInt(localStorage.getItem(cacheKey) || '0');
   const cachedTime = parseInt(localStorage.getItem(cacheTimeKey) || '0');
-  const CHECK_INTERVAL = 3600000; // 1 Hour
+  const CHECK_INTERVAL = 300000; // 5 minutes is extremely quota-friendly and guarantees updates propagate within minutes
 
   if (!force && cachedVersion > 0 && (now - cachedTime < CHECK_INTERVAL)) {
     memoryCachedGlobalVersion = { version: cachedVersion, timestamp: now };
@@ -207,8 +240,8 @@ export const getContentVersions = async (force: boolean = false) => {
   const cachedData = localStorage.getItem(cacheKey);
   const cachedTime = localStorage.getItem(cacheTimeKey);
   
-  const TWELVE_HOURS = 43200000;
-  const CACHE_STALE_TIME = force ? 0 : TWELVE_HOURS; 
+  const TWENTY_FOUR_HOURS = 86400000;
+  const CACHE_STALE_TIME = force ? 0 : TWENTY_FOUR_HOURS; 
 
   if (!force && isGlobalVersionSame && cachedData && cachedTime && (now - parseInt(cachedTime) < CACHE_STALE_TIME)) {
     const data = JSON.parse(cachedData);
@@ -251,6 +284,47 @@ export const updateContentVersion = async (path: string) => {
     memoryCachedGlobalVersion = null;
   } catch (error) {
     console.error("Error updating version:", error);
+  }
+};
+
+export const clearLocalCacheButKeepAuth = () => {
+  memoryCachedVersions = null;
+  memoryCachedGlobalVersion = null;
+  
+  if (typeof localStorage !== 'undefined') {
+    // Clear all versioning keys in localStorage
+    localStorage.removeItem('global_app_content_version');
+    localStorage.removeItem('global_app_content_version_time');
+    localStorage.removeItem('last_known_global_version');
+    localStorage.removeItem('global_content_versions_cache');
+    localStorage.removeItem('global_content_versions_cache_time');
+    
+    // Clean caches for lessons, tests, vocabs, flashcards, mnemonics
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && (
+          key.startsWith('cache_version_') || 
+          key.startsWith('cache_global_') ||
+          key.startsWith('cache_questions_') ||
+          key.startsWith('cache_tests_') ||
+          key.startsWith('cache_vocab_') ||
+          key.startsWith('cache_sublessons_') ||
+          key.startsWith('cache_flashcards_') ||
+          key.startsWith('cache_mnemonics_') ||
+          key.startsWith('cache_time_') ||
+          key.startsWith('cache_lessons_') ||
+          key.startsWith('sirca_saved_podcasts') ||
+          key.startsWith('kendin_gelistir_cards')
+        )) {
+          keysToRemove.push(key);
+        }
+      }
+      keysToRemove.forEach(k => localStorage.removeItem(k));
+    } catch (e) {
+      console.warn("Error cleaning localStorage:", e);
+    }
   }
 };
 
@@ -447,7 +521,7 @@ export async function saveWrongAnswers(courseId: string, lessonId: string, lesso
 // Global cache to track last sync to avoid redundant writes
 const lastSyncTime: Record<string, number> = {};
 
-export async function saveTestState(lessonId: string, answers: Record<number, number>, testId?: string) {
+export async function saveTestState(lessonId: string, answers: Record<number, number>, testId?: string, isImmediate: boolean = false) {
   if (isQuotaExceeded) return;
   const user = auth.currentUser;
   if (!user) return;
@@ -462,25 +536,14 @@ export async function saveTestState(lessonId: string, answers: Record<number, nu
     updatedAt: new Date().toISOString()
   }));
 
-  // 2. Debounce and throttle Firebase sync to protect quota
-  // We only sync to cloud if:
-  // a) It's the first time in this session
-  // b) At least 5 minutes have passed since last cloud sync
-  // c) Manual finish/close is triggered (handled in components)
-  
-  const now = Date.now();
-  const lastSync = lastSyncTime[compositeId] || 0;
-  const FIVE_MINUTES = 300000;
-
-  if (now - lastSync < FIVE_MINUTES) {
-    // Just keep it in localStorage for now, will sync on finish/close
-    return;
+  // Clear existing timeout if any
+  if (saveTestStateTimeout) {
+    clearTimeout(saveTestStateTimeout);
+    saveTestStateTimeout = null;
   }
 
-  // Clear existing timeout if any
-  if (saveTestStateTimeout) clearTimeout(saveTestStateTimeout);
-  
-  saveTestStateTimeout = setTimeout(async () => {
+  // 2. Immediate cloud sync if isImmediate is true (on finish/close/reset)
+  if (isImmediate) {
     try {
       const docRef = doc(db, 'user_test_states', compositeId);
       await setDoc(docRef, {
@@ -494,7 +557,30 @@ export async function saveTestState(lessonId: string, answers: Record<number, nu
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `user_test_states/${compositeId}`);
     }
-  }, 5000); // 5 second debounce
+    return;
+  }
+
+  // 3. Debounce and throttle Firebase sync to protect quota
+  // We use a 10-second debounce. If the user keeps answering, we postpone the write.
+  // This guarantees that when they pause for 10 seconds, or on the trailing edge of their session,
+  // we save the exact and complete answers list to Firestore securely.
+  const DEBOUNCE_DELAY = 10000; // 10 seconds is extremely quota-friendly and safe
+
+  saveTestStateTimeout = setTimeout(async () => {
+    try {
+      const docRef = doc(db, 'user_test_states', compositeId);
+      await setDoc(docRef, {
+        userId: user.uid,
+        lessonId,
+        testId: testId || null,
+        answers,
+        updatedAt: new Date().toISOString()
+      });
+      lastSyncTime[compositeId] = Date.now();
+    } catch (error) {
+      console.warn("Background test state sync failed:", error);
+    }
+  }, DEBOUNCE_DELAY);
 }
 
 export async function getTestState(lessonId: string, testId?: string) {

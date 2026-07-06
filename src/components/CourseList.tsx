@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { collection, onSnapshot, query, doc, getDoc, getDocs } from 'firebase/firestore';
 import { Course } from '../types';
-import { Book, ChevronRight, Lock, Youtube, Sparkles, PlayCircle, Instagram, Send } from 'lucide-react';
+import { Book, ChevronRight, Lock, Youtube, Sparkles, PlayCircle, Instagram, Send, QrCode } from 'lucide-react';
 import { motion } from 'motion/react';
 
 interface CourseListProps {
@@ -45,28 +45,37 @@ export default function CourseList({ onSelectCourse }: CourseListProps) {
 
     const fetchCourses = async () => {
       // 30 minute cache for courses
-      const cacheKey = 'cache_courses';
       const cacheTimeKey = 'cache_courses_time';
       const cacheTime = localStorage.getItem(cacheTimeKey);
       const isFresh = cacheTime && (Date.now() - parseInt(cacheTime) < 30 * 60 * 1000);
 
-      if (isFresh && courses.length > 0) {
-        setLoading(false);
-        return;
-      }
-
       setLoading(true);
       try {
         const q = query(collection(db, 'courses'));
-        const snapshot = await getDocs(q);
+        let snapshot;
+        const { getDocsFromCache, getDocsFromServer, getDocs } = await import('firebase/firestore');
+        try {
+            if (isFresh) {
+                try {
+                    snapshot = await getDocsFromCache(q);
+                    if (snapshot.empty) snapshot = await getDocsFromServer(q);
+                } catch (e) {
+                    snapshot = await getDocsFromServer(q);
+                }
+            } else {
+                snapshot = await getDocsFromServer(q);
+            }
+        } catch (e) {
+            snapshot = await getDocs(q); // ultimate fallback
+        }
+        
         let fetchedCourses = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Course));
         fetchedCourses.sort((a, b) => ((a as any).order || 0) - ((b as any).order || 0));
         
         setCourses(fetchedCourses);
-        localStorage.setItem(cacheKey, JSON.stringify(fetchedCourses));
         localStorage.setItem(cacheTimeKey, Date.now().toString());
       } catch (error) {
-        console.warn("Using cached courses due to error", error);
+        console.warn("Fetching courses failed", error);
         handleFirestoreError(error, OperationType.LIST, 'courses');
       } finally {
         setLoading(false);
@@ -131,6 +140,17 @@ export default function CourseList({ onSelectCourse }: CourseListProps) {
               <Instagram className="w-4 h-4 md:w-6 md:h-6" />
               <span>INSTAGRAM</span>
             </a>
+
+            <button 
+              onClick={() => {
+                const event = new CustomEvent('show-qr-modal');
+                window.dispatchEvent(event);
+              }}
+              className="group flex items-center space-x-2 md:space-x-3 bg-white/10 hover:bg-white/20 px-5 md:px-8 py-3 md:py-4 rounded-2xl transition-all font-black text-[10px] md:text-sm border border-white/10 shadow-xl active:scale-95"
+            >
+              <QrCode className="w-4 h-4 md:w-6 md:h-6" />
+              <span>KAREKOD İLE PAYLAŞ</span>
+            </button>
           </div>
 
           <div className="flex items-center space-x-3 text-neutral-400 text-xs font-bold tracking-wide mt-8">

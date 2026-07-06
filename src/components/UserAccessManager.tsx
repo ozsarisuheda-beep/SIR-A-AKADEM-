@@ -140,6 +140,51 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
     }
   };
 
+  const grantAiAccessToAllUsers = async () => {
+    if (!confirm('Tüm kullanıcılara AI erişimi vermek istediğinize emin misiniz?')) return;
+    try {
+      const promises = users.map(user => {
+        if (user.role === 'admin' || user.hasAiAccess) return Promise.resolve();
+        const userRef = doc(db, 'users', user.uid);
+        return setDoc(userRef, { hasAiAccess: true }, { merge: true });
+      });
+      await Promise.all(promises);
+      setUsers(prev => prev.map(u => u.role === 'admin' ? u : { ...u, hasAiAccess: true }));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'users/bulk/ai-access');
+    }
+  };
+
+  const grantLiveAudioToAllUsers = async () => {
+    if (!confirm('Tüm kullanıcılara Sesli AI erişimi vermek istediğinize emin misiniz?')) return;
+    try {
+      const promises = users.map(user => {
+        if (user.role === 'admin' || user.hasLiveAudioAccess) return Promise.resolve();
+        const userRef = doc(db, 'users', user.uid);
+        return setDoc(userRef, { hasLiveAudioAccess: true }, { merge: true });
+      });
+      await Promise.all(promises);
+      setUsers(prev => prev.map(u => u.role === 'admin' ? u : { ...u, hasLiveAudioAccess: true }));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'users/bulk/live-audio-access');
+    }
+  };
+
+  const grantAiStoryToAllUsers = async () => {
+    if (!confirm('Tüm kullanıcılara AI Hikaye erişimi vermek istediğinize emin misiniz?')) return;
+    try {
+      const promises = users.map(user => {
+        if (user.role === 'admin' || user.hasAiStoryAccess) return Promise.resolve();
+        const userRef = doc(db, 'users', user.uid);
+        return setDoc(userRef, { hasAiStoryAccess: true }, { merge: true });
+      });
+      await Promise.all(promises);
+      setUsers(prev => prev.map(u => u.role === 'admin' ? u : { ...u, hasAiStoryAccess: true }));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'users/bulk/ai-story-access');
+    }
+  };
+
   const grantCourseToAllUsers = async (courseId: string) => {
     if (!confirm('Tüm kullanıcılara bu ders için erişim vermek istediğinize emin misiniz?')) return;
 
@@ -218,18 +263,18 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
     }
   };
 
-  const toggleKidsWorkshopAccess = async (user: UserProfile) => {
+  const toggleAiStoryAccess = async (user: UserProfile) => {
     try {
       const userRef = doc(db, 'users', user.uid);
-      const newStatus = !user.hasKidsWorkshopAccess;
-      await setDoc(userRef, { hasKidsWorkshopAccess: newStatus }, { merge: true });
+      const newStatus = !user.hasAiStoryAccess;
+      await setDoc(userRef, { hasAiStoryAccess: newStatus }, { merge: true });
       
-      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, hasKidsWorkshopAccess: newStatus } : u));
+      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, hasAiStoryAccess: newStatus } : u));
       if (selectedUser?.uid === user.uid) {
-        setSelectedUser({ ...selectedUser, hasKidsWorkshopAccess: newStatus });
+        setSelectedUser({ ...selectedUser, hasAiStoryAccess: newStatus });
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}/kids-workshop-access`);
+      handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}/ai-story-access`);
     }
   };
 
@@ -350,9 +395,24 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
           <thead>
             <tr className="border-b border-neutral-100">
               <th className="py-4 font-bold text-xs uppercase tracking-widest text-neutral-400">Kullanıcı</th>
-              <th className="py-4 px-2 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center">AI</th>
-              <th className="py-4 px-2 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center">SESLİ</th>
-              <th className="py-4 px-2 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center">ÇOCUK</th>
+              <th className="py-4 px-2 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center">
+                <div className="flex flex-col items-center space-y-2">
+                  <span>AI</span>
+                  <button onClick={grantAiAccessToAllUsers} className="text-[9px] bg-neutral-100 hover:bg-neutral-900 hover:text-white px-2 py-1 rounded-md transition-colors" title="Tüm kullanıcılara AI aç">TÜMÜNE AÇ</button>
+                </div>
+              </th>
+              <th className="py-4 px-2 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center">
+                <div className="flex flex-col items-center space-y-2">
+                  <span>SESLİ AI</span>
+                  <button onClick={grantLiveAudioToAllUsers} className="text-[9px] bg-neutral-100 hover:bg-neutral-900 hover:text-white px-2 py-1 rounded-md transition-colors" title="Tüm kullanıcılara Sesli AI aç">TÜMÜNE AÇ</button>
+                </div>
+              </th>
+              <th className="py-4 px-2 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center">
+                <div className="flex flex-col items-center space-y-2">
+                  <span>HİKAYE AI</span>
+                  <button onClick={grantAiStoryToAllUsers} className="text-[9px] bg-neutral-100 hover:bg-neutral-900 hover:text-white px-2 py-1 rounded-md transition-colors" title="Tüm kullanıcılara Hikaye AI aç">TÜMÜNE AÇ</button>
+                </div>
+              </th>
               {courses.map(course => (
                 <th key={course.id} className="py-4 px-4 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center hidden lg:table-cell">
                   <div className="flex flex-col items-center space-y-2">
@@ -432,15 +492,15 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
                     </div>
                   ) : (
                     <button 
-                      onClick={() => toggleKidsWorkshopAccess(user)}
+                      onClick={() => toggleAiStoryAccess(user)}
                       className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all ${
-                        user.hasKidsWorkshopAccess 
+                        user.hasAiStoryAccess 
                           ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/20' 
                           : 'bg-neutral-50 text-neutral-400 border border-neutral-100 hover:bg-neutral-100'
                       }`}
-                      title={user.hasKidsWorkshopAccess ? "Çocuk Atölyesi Açık" : "Çocuk Atölyesi Kapalı"}
+                      title={user.hasAiStoryAccess ? "AI Hikaye Açık" : "AI Hikaye Kapalı"}
                     >
-                      <Puzzle className={`w-5 h-5 ${user.hasKidsWorkshopAccess ? 'animate-bounce' : ''}`} />
+                      <Puzzle className={`w-5 h-5 ${user.hasAiStoryAccess ? 'animate-bounce' : ''}`} />
                     </button>
                   )}
                 </td>
@@ -562,15 +622,15 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
                              <span>SESLİ AI {selectedUser.hasLiveAudioAccess ? 'AÇIK' : 'KAPALI'}</span>
                            </button>
                            <button 
-                             onClick={() => toggleKidsWorkshopAccess(selectedUser)}
+                             onClick={() => toggleAiStoryAccess(selectedUser)}
                              className={`flex items-center space-x-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest transition-all ${
-                               selectedUser.hasKidsWorkshopAccess 
+                               selectedUser.hasAiStoryAccess 
                                  ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/20' 
                                  : 'bg-neutral-100 text-neutral-400 hover:bg-neutral-200'
                              }`}
                            >
                              <Puzzle className="w-3 h-3" />
-                             <span>ATÖLYE {selectedUser.hasKidsWorkshopAccess ? 'AÇIK' : 'KAPALI'}</span>
+                             <span>HİKAYE AI {selectedUser.hasAiStoryAccess ? 'AÇIK' : 'KAPALI'}</span>
                            </button>
                          </div>
                        )}

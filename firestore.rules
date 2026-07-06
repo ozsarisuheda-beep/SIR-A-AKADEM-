@@ -94,6 +94,18 @@ service cloud.firestore {
       match /personal_vocabulary/{vocabId} {
         allow read, write: if isOwner(userId) || isAdmin();
       }
+
+      match /personal_notebooks/{notebookId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
+
+      match /podcasts/{podcastId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
+
+      match /workshop_chats/{lessonId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
     }
 
     match /users/{userId}/access/{courseId} {
@@ -232,6 +244,11 @@ service cloud.firestore {
     }
 
     match /settings/{settingId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /generated_podcasts/{podcastId} {
       allow read: if isAuthenticated();
       allow write: if isAdmin();
     }

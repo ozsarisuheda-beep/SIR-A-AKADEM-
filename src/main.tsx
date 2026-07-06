@@ -1,8 +1,117 @@
+/// <reference types="vite/client" />
+/// <reference types="vite-plugin-pwa/client" />
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import ErrorBoundary from './components/ErrorBoundary.tsx';
 import './index.css';
+
+console.log('App is mounting...');
+
+// Remove old service workers only inside iframes to prevent iframe caching issues, but never when running top-level (to keep PWA active)
+if ('serviceWorker' in navigator && window.self !== window.top) {
+  navigator.serviceWorker.getRegistrations().then(function(registrations) {
+    for(let registration of registrations) {
+      registration.unregister();
+    }
+  }).catch(function(err) {
+    console.log('Service Worker unregistration failed: ', err);
+  });
+}
+
+// PWA service worker registration (disabled dynamically in iframe to prevent cross-origin issues)
+import { registerSW } from 'virtual:pwa-register';
+
+if (window.self === window.top) {
+  const updateSW = registerSW({
+    onNeedRefresh() {
+      // Automatically apply updates to avoid trapping users in old versions
+      updateSW(true);
+    },
+    onOfflineReady() {
+      console.log('Uygulama çevrimdışı kullanıma yatkın hale getirildi.');
+    },
+  });
+} else {
+  console.warn("Skipping PWA service worker registration (Running inside an iframe).");
+}
+
+
+// Prevent white screens by intercepting dynamic import failures (ChunkLoadError)
+window.addEventListener('vite:preloadError', (event) => {
+  console.warn('Vite preload error, reloading page to fetch new chunks...');
+  window.location.reload();
+});
+window.addEventListener('error', (e) => {
+  if (e.message && e.message.includes('Failed to fetch dynamically imported module')) {
+     console.warn('Dynamic import failed, reloading page to fetch new chunks...');
+     window.location.reload();
+  }
+});
+
+// Safe storage access to prevent crashes in blocked iframes
+try {
+  window.localStorage.getItem('test');
+} catch (e) {
+  console.warn("Storage is blocked, using memory fallback...");
+  const memStore = new Map();
+  const mockStorage = {
+    getItem: (k: string) => memStore.get(k) || null,
+    setItem: (k: string, v: string) => memStore.set(k, String(v)),
+    removeItem: (k: string) => memStore.delete(k),
+    clear: () => memStore.clear(),
+    get length() { return memStore.size; },
+    key: (i: number) => Array.from(memStore.keys())[i] || null
+  };
+  Object.defineProperty(window, 'localStorage', { value: mockStorage, configurable: true, writable: true });
+  Object.defineProperty(window, 'sessionStorage', { value: mockStorage, configurable: true, writable: true });
+}
+
+// Monkey patch localStorage to gracefully handle QuotaExceededError
+try {
+  const originalSetItem = window.localStorage.setItem;
+  window.localStorage.setItem = function(key, value) {
+    try {
+      originalSetItem.call(this, key, value);
+    } catch (err: any) {
+      if (err.name === 'QuotaExceededError' || err.message?.includes('exceeded the quota')) {
+        console.warn(`[Storage] Quota exceeded when setting key: ${key}`);
+        if (key !== 'sirca_ai_job_preview') {
+           try { this.removeItem('sirca_ai_job_preview'); } catch(e){}
+        }
+        if (key !== 'sirca_ai_job_input') {
+           try { this.removeItem('sirca_ai_job_input'); } catch(e){}
+        }
+        try {
+           originalSetItem.call(this, key, value);
+        } catch (e) {
+           console.warn(`[Storage] Still quota exceeded after clearing AI cache for key: ${key}`);
+        }
+      } else {
+        throw err;
+      }
+    }
+  };
+} catch (e) {
+  console.warn("localStorage is not accessible due to security restrictions (e.g., cross-origin iframe).");
+}
+
+// Auto-reload the page when a new service worker takes over (skipWaiting activates it)
+if ('serviceWorker' in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (refreshing) return;
+    // Only reload if we already have an active controller (means it's an update, not the initial loading)
+    if (navigator.serviceWorker.controller) {
+      refreshing = true;
+      console.log('[SW] New version activated, reloading the application...');
+      window.location.reload();
+    }
+  });
+}
+
+export const getDeferredPrompt = () => (window as any).deferredPWAInstallPrompt;
+export const clearDeferredPrompt = () => { (window as any).deferredPWAInstallPrompt = null; };
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

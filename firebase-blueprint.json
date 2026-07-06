@@ -265,6 +265,16 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "type", "content", "createdAt"]
+    },
+    "PersonalNotebook": {
+      "title": "PersonalNotebook",
+      "description": "Kullanıcının kişisel kelime defteri",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name"]
     }
   },
   "firestore": {
@@ -299,6 +309,14 @@
     "/users/{userId}": {
       "schema": "User",
       "description": "Kullanıcı profilleri"
+    },
+    "/users/{userId}/personal_notebooks/{notebookId}": {
+      "schema": "PersonalNotebook",
+      "description": "Kullanıcının kişisel kelime defterleri"
+    },
+    "/users/{userId}/workshop_chats/{lessonId}": {
+      "schema": "object",
+      "description": "Kullanıcının atölye panelindeki yapay zeka ile diyalog geçmişi"
     },
     "/courses/{courseId}": {
       "schema": "Course",

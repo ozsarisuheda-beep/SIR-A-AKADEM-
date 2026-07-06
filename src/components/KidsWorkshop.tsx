@@ -1,13 +1,3 @@
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { Puzzle, BookOpen, Music, ChevronLeft } from 'lucide-react';
-import { UserProfile } from '../types';
-
-interface KidsWorkshopProps {
-  userProfile: UserProfile | null;
-  onBack: () => void;
-}
-
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Puzzle, BookOpen, Music, ChevronLeft, Loader2, Play, Volume2 } from 'lucide-react';
@@ -129,12 +119,14 @@ function StoriesMode({ userProfile }: { userProfile: UserProfile | null }) {
           <h2 className="text-3xl font-black text-neutral-800">Hikaye Atölyesi</h2>
           <p className="text-neutral-500">Sihirli masallara hoş geldin!</p>
         </div>
-        <button 
-          onClick={() => setShowGenerateMenu(!showGenerateMenu)}
-          className="px-6 py-3 bg-emerald-100 text-emerald-700 rounded-xl font-bold hover:bg-emerald-200 transition-colors shrink-0 whitespace-nowrap"
-        >
-          + Yeni Yapay Zeka Hikayesi
-        </button>
+        {(userProfile?.hasAiStoryAccess || userProfile?.role === 'admin') && (
+          <button 
+            onClick={() => setShowGenerateMenu(!showGenerateMenu)}
+            className="px-6 py-3 bg-emerald-100 text-emerald-700 rounded-xl font-bold hover:bg-emerald-200 transition-colors shrink-0 whitespace-nowrap"
+          >
+            + Yeni Yapay Zeka Hikayesi
+          </button>
+        )}
       </div>
 
       <AnimatePresence>
@@ -531,19 +523,6 @@ function NumbersMode() {
 export default function KidsWorkshop({ userProfile, onBack }: KidsWorkshopProps) {
 
   const [activeMode, setActiveMode] = useState<'menu' | 'abc' | 'stories' | 'numbers'>('menu');
-
-
-  if (!userProfile?.hasKidsWorkshopAccess && userProfile?.role !== 'admin') {
-    return (
-      <div className="flex flex-col items-center justify-center h-full pt-32 p-8 text-center">
-        <Puzzle className="w-20 h-20 text-neutral-200 mb-6" />
-        <h2 className="text-2xl font-black text-neutral-800 mb-2">Erişim Kapalı</h2>
-        <p className="text-neutral-500 max-w-md">
-          Çocuk atölyesine erişiminiz bulunmuyor. Lütfen yönetici ile iletişime geçin.
-        </p>
-      </div>
-    );
-  }
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-8 pb-32">

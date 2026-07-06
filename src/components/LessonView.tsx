@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import confetti from 'canvas-confetti';
-import { db, handleFirestoreError, OperationType, updateUserProgress, updateStudyTime, getContentVersions, isQuotaExceeded } from '../firebase';
+import { db, auth, handleFirestoreError, OperationType, updateUserProgress, updateStudyTime, getContentVersions, isQuotaExceeded, updateContentVersion, fetchExistingCourseQuestions } from '../firebase';
 import { collection, getDocs, query, orderBy, limit, where, doc, onSnapshot, deleteDoc } from 'firebase/firestore';
 import { Course, Lesson, Question, Vocabulary, Test } from '../types';
-import { ChevronRight, Play, BookOpen, Book, HelpCircle, CheckCircle, XCircle, ArrowLeft, Brain, BrainCircuit, Languages, Sparkles, Gamepad2, ChevronLeft, RefreshCw, Clock, Maximize2, Palette, Trophy, AlertCircle, Info, Volume2, Smartphone, ShieldCheck, Cpu, FileUp, Loader2, Trash2, Edit3, X, Layers, Bot } from 'lucide-react';
+import { ChevronRight, Play, BookOpen, Book, HelpCircle, CheckCircle, XCircle, ArrowLeft, Brain, BrainCircuit, Languages, Sparkles, Gamepad2, ChevronLeft, RefreshCw, Clock, Maximize2, Palette, Trophy, AlertCircle, Info, Volume2, Headphones, Smartphone, ShieldCheck, Cpu, FileUp, Loader2, Trash2, Edit3, X, Layers, Bot, User, ChevronDown, ChevronUp } from 'lucide-react';
 import { motion, AnimatePresence, Reorder } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
@@ -12,15 +13,100 @@ import TestPlayer from './TestPlayer';
 import { useSession } from '../hooks/useSession';
 import { useTheme, THEMES } from '../context/ThemeContext';
 import { formatExamText as formatExamTextUtil } from '../lib/textUtils';
-import { getYoutubeTranscript, generateQuestionsFromContent, extractTextFromImages, extractQuestionsFromImage, generateMaterialsFromContent } from '../services/geminiService';
+import { getYoutubeTranscript, generateQuestionsFromContent, extractTextFromImages, extractQuestionsFromImage, generateMaterialsFromContent, generateQuestionsFromImages, translateAndDetectLanguage } from '../services/geminiService';
 import { EXAM_TYPES, QUESTION_STYLES, UPLOADER_MODELS, TRIAL_TYPES } from '../constants';
-import { addDoc, writeBatch, serverTimestamp, getDoc, setDoc } from 'firebase/firestore';
+import { addDoc, writeBatch, serverTimestamp, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import { SelfImprovementWorkshop } from './SelfImprovementWorkshop';
+import { LessonSlideshow } from './LessonSlideshow';
 
 // PDF.js worker setup
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.mjs`;
+
+const GRAMMAR_SYMBOLS: { [key: string]: string } = {
+  "Fiil": "🏃 Fiil",
+  "İsim": "🏷️ İsim",
+  "Phrasal Verb": "🔄 Phrasal Verb",
+  "Sıfat Tamlaması": "✨ Sıfat Tamlaması",
+  "İsim Tamlaması": "📝 İsim Tamlaması",
+  "Cümle": "💬 Cümle",
+  "Sıfat": "🎨 Sıfat",
+  "Zarf": "⚡ Zarf",
+  "Kişisel": "👤 Kişisel",
+  "Genel": "📚 Genel"
+};
+
+const GRAMMAR_STYLES: { [key: string]: string } = {
+  "Fiil": "bg-emerald-50 text-emerald-600 border border-emerald-100",
+  "İsim": "bg-blue-50 text-blue-600 border border-blue-100",
+  "Phrasal Verb": "bg-purple-50 text-purple-600 border border-purple-100",
+  "Sıfat Tamlaması": "bg-amber-50 text-amber-600 border border-amber-100",
+  "İsim Tamlaması": "bg-pink-50 text-pink-600 border border-pink-100",
+  "Cümle": "bg-sky-50 text-sky-600 border border-sky-100",
+  "Sıfat": "bg-rose-50 text-rose-600 border border-rose-100",
+  "Zarf": "bg-violet-50 text-violet-600 border border-violet-100",
+  "Kişisel": "bg-neutral-50 text-neutral-600 border border-neutral-100",
+  "Genel": "bg-neutral-50 text-neutral-600 border border-neutral-100"
+};
+
+const GRAMMAR_EMOJIS: { [key: string]: string } = {
+  "Fiil": "🏃",
+  "İsim": "🏷️",
+  "Phrasal Verb": "🔄",
+  "Sıfat Tamlaması": "✨",
+  "İsim Tamlaması": "📝",
+  "Cümle": "💬",
+  "Sıfat": "🎨",
+  "Zarf": "⚡",
+  "Kişisel": "👤",
+  "Genel": "📚"
+};
+
+const getGrammarCategoryStyles = (cat: string) => {
+  if (!cat) return "bg-neutral-50 text-neutral-600 border border-neutral-100";
+  const normalized = cat.trim().toLowerCase();
+  if (normalized === 'verb' || normalized === 'fiil') return GRAMMAR_STYLES['Fiil'];
+  if (normalized === 'noun' || normalized === 'isim') return GRAMMAR_STYLES['İsim'];
+  if (normalized.includes('phrasal') || normalized.includes('phresal')) return GRAMMAR_STYLES['Phrasal Verb'];
+  if (normalized.includes('sıfat tamlaması') || normalized.includes('adjective phrase')) return GRAMMAR_STYLES['Sıfat Tamlaması'];
+  if (normalized.includes('isim tamlaması') || normalized.includes('noun phrase')) return GRAMMAR_STYLES['İsim Tamlaması'];
+  if (normalized === 'sentence' || normalized === 'cümle') return GRAMMAR_STYLES['Cümle'];
+  if (normalized === 'adjective' || normalized === 'sıfat') return GRAMMAR_STYLES['Sıfat'];
+  if (normalized === 'adverb' || normalized === 'zarf') return GRAMMAR_STYLES['Zarf'];
+  if (normalized === 'word' || normalized === 'kelime') return "bg-blue-50 text-blue-600 border border-blue-100";
+  return GRAMMAR_STYLES[cat] || "bg-neutral-50 text-neutral-600 border border-neutral-100";
+};
+
+const getGrammarCategoryEmoji = (cat: string) => {
+  if (!cat) return "👤";
+  const normalized = cat.trim().toLowerCase();
+  if (normalized === 'verb' || normalized === 'fiil') return "🏃";
+  if (normalized === 'noun' || normalized === 'isim') return "🏷️";
+  if (normalized.includes('phrasal') || normalized.includes('phresal')) return "🔄";
+  if (normalized.includes('sıfat tamlaması') || normalized.includes('adjective phrase')) return "✨";
+  if (normalized.includes('isim tamlaması') || normalized.includes('noun phrase')) return "📝";
+  if (normalized === 'sentence' || normalized === 'cümle') return "💬";
+  if (normalized === 'adjective' || normalized === 'sıfat') return "🎨";
+  if (normalized === 'adverb' || normalized === 'zarf') return "⚡";
+  if (normalized === 'word' || normalized === 'kelime') return "🏷️";
+  return GRAMMAR_EMOJIS[cat] || "👤";
+};
+
+const getGrammarCategorySymbol = (cat: string) => {
+  if (!cat) return "👤 Kişisel";
+  const normalized = cat.trim().toLowerCase();
+  if (normalized === 'verb' || normalized === 'fiil') return "🏃 Fiil";
+  if (normalized === 'noun' || normalized === 'isim') return "🏷️ İsim";
+  if (normalized.includes('phrasal') || normalized.includes('phresal')) return "🔄 Phrasal Verb";
+  if (normalized.includes('sıfat tamlaması') || normalized.includes('adjective phrase')) return "✨ Sıfat Tamlaması";
+  if (normalized.includes('isim tamlaması') || normalized.includes('noun phrase')) return "📝 İsim Tamlaması";
+  if (normalized === 'sentence' || normalized === 'cümle') return "💬 Cümle";
+  if (normalized === 'adjective' || normalized === 'sıfat') return "🎨 Sıfat";
+  if (normalized === 'adverb' || normalized === 'zarf') return "⚡ Zarf";
+  if (normalized === 'word' || normalized === 'kelime') return "🏷️ Kelime";
+  return GRAMMAR_SYMBOLS[cat] || `👤 ${cat}`;
+};
 
 interface LessonViewProps {
   course: Course;
@@ -30,12 +116,78 @@ interface LessonViewProps {
   onSelectLesson: (l: Lesson) => void;
 }
 
+export interface ParsedExample {
+  en: string;
+  tr: string | null;
+  note?: string | null;
+}
+
+export function parseExample(exampleStr?: string): ParsedExample {
+  if (!exampleStr) return { en: '', tr: null, note: null };
+  const str = exampleStr.trim();
+  
+  let en = '';
+  let tr: string | null = null;
+  let note: string | null = null;
+  
+  // Extract brackets note: [Öğreti Notu: ...]
+  let temp = str;
+  const bracketMatch = temp.match(/\[([^\]]+)\]$/);
+  if (bracketMatch) {
+    note = bracketMatch[1].trim();
+    temp = temp.replace(/\[[^\]]+\]$/, '').trim();
+  }
+  
+  // Pattern 1: English (Turkish) or English(Turkish)
+  const parenMatch = temp.match(/(.*?)\(([^)]+)\)\s*$/);
+  if (parenMatch) {
+    en = parenMatch[1].trim();
+    tr = parenMatch[2].trim();
+  } else if (temp.includes(' / ')) {
+    // Pattern 2: English / Turkish
+    const parts = temp.split(' / ');
+    en = parts[0].trim();
+    tr = parts[1].trim();
+  } else if (temp.includes(' - ')) {
+    // Pattern 3: English - Turkish
+    const parts = temp.split(' - ');
+    if (parts.length === 2 && parts[0].length > 3 && parts[1].length > 3) {
+      en = parts[0].trim();
+      tr = parts[1].trim();
+    } else {
+      en = temp;
+    }
+  } else if (temp.includes(' : ')) {
+    // Pattern 4: English : Turkish
+    const parts = temp.split(' : ');
+    if (parts.length === 2 && parts[0].length > 3 && parts[1].length > 3) {
+      en = parts[0].trim();
+      tr = parts[1].trim();
+    } else {
+      en = temp;
+    }
+  } else {
+    en = temp;
+  }
+  
+  return {
+    en,
+    tr,
+    note
+  };
+}
+
 export default function LessonView({ course, lesson, userProfile, onBack, onSelectLesson }: LessonViewProps) {
+  const isShortcut = lesson.isShortcut && lesson.shortcutTo;
+  const activeCourseId = isShortcut ? lesson.shortcutTo!.courseId : course.id;
+  const activeLessonId = isShortcut ? lesson.shortcutTo!.lessonId : lesson.id;
+
   useSession(course.id, lesson.id, lesson.title);
   const { theme, setThemeById, currentThemeId } = useTheme();
+
   const [questions, setQuestions] = useState<Question[]>(() => {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(`cache_questions_${lesson.id}`);
+      const saved = localStorage.getItem(`cache_questions_${activeLessonId}`);
       return saved ? JSON.parse(saved) : [];
     }
     return [];
@@ -84,13 +236,40 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [newMnemonicTitle, setNewMnemonicTitle] = useState("");
   const [loading, setLoading] = useState(true);
   const [isPlayingTest, setIsPlayingTest] = useState(false);
+  const [isPlayingSlideshow, setIsPlayingSlideshow] = useState(false);
   const [showGames, setShowGames] = useState(false);
-  const [gameType, setGameType] = useState<'flashcards' | 'matching' | 'lego' | 'quiz' | 'okey' | 'batak' | 'ai_flashcards' | 'ai_mnemonics' | null>(null);
+  const [workshopSource, setWorkshopSource] = useState<'admin' | 'personal' | null>(null);
+  
+  // Custom Notebook states
+  const [personalNotebooks, setPersonalNotebooks] = useState<{ id: string; name: string }[]>([]);
+  const [selectedNotebookId, setSelectedNotebookId] = useState<string>('default');
+  const [selectedAdminNotebookId, setSelectedAdminNotebookId] = useState<string>('default');
+  const [showAddNotebookModal, setShowAddNotebookModal] = useState(false);
+  const [newNotebookName, setNewNotebookName] = useState("");
+  const [isTranslatingWord, setIsTranslatingWord] = useState(false);
+
+  const [customWord, setCustomWord] = useState("");
+  const [customTranslation, setCustomTranslation] = useState("");
+  const [customCategory, setCustomCategory] = useState("Kişisel");
+  const [customExample, setCustomExample] = useState("");
+  const [isSavingWord, setIsSavingWord] = useState(false);
+  const [gameType, setGameType] = useState<'flashcards' | 'matching' | 'lego' | 'quiz' | 'batak' | 'ai_flashcards' | 'ai_mnemonics' | 'okey' | 'slideshow' | null>(null);
+  const [batakHand, setBatakHand] = useState<any[]>([]);
+  const [okeyRack, setOkeyRack] = useState<any[]>([]);
+  const [okeyIndicator, setOkeyIndicator] = useState<any>(null);
+  const [okeyOpenedSets, setOkeyOpenedSets] = useState<any[]>([]);
+  const [okeyBotSets, setOkeyBotSets] = useState<any[]>([]);
+  const [okeyDiscards, setOkeyDiscards] = useState<any[]>([]);
+  const [okeyTurn, setOkeyTurn] = useState<number>(0);
+  const [okeyCenterCount, setOkeyCenterCount] = useState<number>(0);
+  const [okeyStatus, setOkeyStatus] = useState<string>('');
   const [celebration, setCelebration] = useState<{ text: string, visible: boolean }>({ text: '', visible: false });
   const [showHeader, setShowHeader] = useState(true);
   const [isHeaderShrunk, setIsHeaderShrunk] = useState(false);
   const [showStory, setShowStory] = useState(false);
   const [showSelfImprovementWorkshop, setShowSelfImprovementWorkshop] = useState(false);
+  const [workshopDefaultTab, setWorkshopDefaultTab] = useState<'cards' | 'podcast' | 'chat'>('cards');
+  const [activePodcastToLoad, setActivePodcastToLoad] = useState<any>(null);
   const [showQuickGenerate, setShowQuickGenerate] = useState(false);
   const [quickGenExamType, setQuickGenExamType] = useState('TYT');
   const [quickGenTrialType, setQuickGenTrialType] = useState('BRANCH');
@@ -98,7 +277,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [quickGenModelId, setQuickGenModelId] = useState(UPLOADER_MODELS[0].id);
   const [quickGenSubject, setQuickGenSubject] = useState(course.title);
   const [isQuickGenerating, setIsQuickGenerating] = useState(false);
-  const [workshopCards, setWorkshopCards] = useState<{id: string, title: string, front: string, back: string, type: 'flashcard' | 'encrypted'}[] | undefined>(undefined);
+  const [workshopCards, setWorkshopCards] = useState<{id: string, title: string, front: string, back: string, type: 'flashcard' | 'encrypted' | 'story'}[] | undefined>(undefined);
   const [workshopStartIndex, setWorkshopStartIndex] = useState(0);
   const [storyTargetLang, setStoryTargetLang] = useState('tr');
   const [isTranslatingStory, setIsTranslatingStory] = useState(false);
@@ -108,6 +287,8 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [speechRate, setSpeechRate] = useState(1);
   const [selectedText, setSelectedText] = useState('');
   const [selectionTranslation, setSelectionTranslation] = useState('');
+  const [selectionExample, setSelectionExample] = useState('');
+  const [selectionIsGeneratingExample, setSelectionIsGeneratingExample] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [showSelectionPopup, setShowSelectionPopup] = useState(false);
   const lastSpeechRef = useRef<{ text: string, language: string } | null>(null);
@@ -118,6 +299,29 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [isPlayingSpeech, setIsPlayingSpeech] = useState(false);
   const [storyOriginalLang, setStoryOriginalLang] = useState('en');
 
+  // Example Translation states
+  const [vocabExampleTranslations, setVocabExampleTranslations] = useState<{[vocabId: string]: string}>({});
+  const [translatingVocabs, setTranslatingVocabs] = useState<{[vocabId: string]: boolean}>({});
+
+  const translateVocabExample = async (vocabId: string, englishText: string) => {
+    if (!englishText || vocabExampleTranslations[vocabId] || translatingVocabs[vocabId]) return;
+    
+    setTranslatingVocabs(prev => ({ ...prev, [vocabId]: true }));
+    try {
+      const res = await translateAndDetectLanguage(englishText);
+      if (res && res.translation) {
+        setVocabExampleTranslations(prev => ({
+          ...prev,
+          [vocabId]: res.translation
+        }));
+      }
+    } catch (err) {
+      console.error("translateVocabExample error:", err);
+    } finally {
+      setTranslatingVocabs(prev => ({ ...prev, [vocabId]: false }));
+    }
+  };
+
   // AI Generation State
   const [isGeneratingAI, setIsGeneratingAI] = useState(false);
   const [aiStatus, setAiStatus] = useState<{ type: 'info' | 'success' | 'error', message: string } | null>(null);
@@ -127,22 +331,98 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     style: string;
     modelId: string;
     testTitle: string;
-    genTypes: ('test' | 'flash' | 'mnemonic')[];
+    genTypes: ('test' | 'flash' | 'mnemonic' | 'summary' | 'pdf' | 'pptx' | 'visual')[];
+    customInstructions?: string;
   }>({
     count: 5,
     examType: 'Genel',
     style: 'MIX',
     modelId: 'gemini-3-flash-preview',
     testTitle: '',
-    genTypes: ['test']
+    genTypes: ['test'],
+    customInstructions: ''
   });
   const [aiProgress, setAiProgress] = useState<{ current: number, total: number } | null>(null);
+  const [aiPartialResults, setAiPartialResults] = useState<{
+    items: any[];
+    sourceText?: string;
+    sourceImages?: string[];
+    currentStep: number;
+    totalSteps: number;
+    examType: string;
+    style: string;
+    testTitle: string;
+    genTypes: ('test' | 'flash' | 'mnemonic' | 'summary' | 'pdf' | 'pptx' | 'visual')[];
+    slidesGeneratedThisTurn: boolean;
+    freshSlides: any[];
+  } | null>(null);
   const [showAiConfig, setShowAiConfig] = useState(false);
   const [showManualInput, setShowManualInput] = useState(false);
   const [manualText, setManualText] = useState("");
+  const [useVisionAI, setUseVisionAI] = useState(false);
+  const [isTabletMode, setIsTabletMode] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
+  const [savedPodcasts, setSavedPodcasts] = useState<any[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    // Load local saved podcasts
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('sirca_saved_podcasts');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          setSavedPodcasts(parsed);
+          
+          // Sync orphan local podcasts to firestore
+          if (userProfile?.uid && parsed.length > 0) {
+            import('firebase/firestore').then(({ doc, setDoc }) => {
+              parsed.forEach((pod: any) => {
+                if (pod.id) setDoc(doc(db, 'users', userProfile.uid, 'podcasts', pod.id), pod, { merge: true }).catch(()=>{});
+              });
+            });
+          }
+        } catch(e) {}
+      }
+    }
+
+    if (userProfile?.uid) {
+      const pQuery = query(collection(db, 'users', userProfile.uid, 'podcasts'), limit(50));
+      const unsubscribe = onSnapshot(pQuery, (snapshot) => {
+        const cloudPods = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        
+        // Merge with local storage cache to keep items safe from transient or cloud empty state overrides
+        let localPods: any[] = [];
+        try {
+          const cached = localStorage.getItem('sirca_saved_podcasts');
+          if (cached) {
+            localPods = JSON.parse(cached);
+          }
+        } catch(e) {}
+
+        const combinedMap = new Map<string, any>();
+        localPods.forEach(p => { if (p && p.id) combinedMap.set(p.id, p); });
+        cloudPods.forEach(p => { if (p && p.id) combinedMap.set(p.id, p); });
+
+        const finalizedPods = Array.from(combinedMap.values());
+        
+        // Manually sort in memory so we don't rely on Firestore index for string dates
+        finalizedPods.sort((a: any, b: any) => {
+           // since 'id' is generated via Date.now().toString() in SelfImprovementWorkshop
+           return parseInt(b.id) - parseInt(a.id);
+        });
+        
+        setSavedPodcasts(finalizedPods);
+        if (typeof window !== 'undefined' && finalizedPods.length > 0) {
+           localStorage.setItem('sirca_saved_podcasts', JSON.stringify(finalizedPods));
+        }
+      }, (err) => {
+        console.error("Podcasts snapshot error:", err);
+      });
+      return () => unsubscribe();
+    }
+  }, [userProfile?.uid]);
 
   useEffect(() => {
     const checkAdmin = async () => {
@@ -162,137 +442,594 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     checkAdmin();
   }, [userProfile]);
 
-  const handleGenerateAiQuestions = async (sourceText?: string, sourceImages?: string[]) => {
-    if (!currentLesson.videoUrl && !sourceText && (!sourceImages || sourceImages.length === 0)) return;
-    setIsGeneratingAI(true);
-    setAiStatus({ type: 'info', message: sourceImages ? 'Görseller analiz ediliyor...' : (sourceText ? 'Metin analiz ediliyor...' : 'Video içeriği analiz ediliyor...') });
+  useEffect(() => {
+    if (userProfile?.uid) {
+      const fetchNotebooks = async () => {
+        try {
+          const { getDocs, collection } = await import('firebase/firestore');
+          const snapshot = await getDocs(collection(db, 'users', userProfile.uid, 'personal_notebooks'));
+          const fetched = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as any));
+          
+          const hasDefault = fetched.some(f => f.id === 'default' || f.name.toLowerCase() === 'genel defter');
+          const list = hasDefault ? fetched : [{ id: 'default', name: 'Genel Defter' }, ...fetched];
+          setPersonalNotebooks(list);
+        } catch (e) {
+          console.error("Personal notebooks fetch error:", e);
+          setPersonalNotebooks([{ id: 'default', name: 'Genel Defter' }]);
+        }
+      };
+      fetchNotebooks();
+    } else {
+      setPersonalNotebooks([{ id: 'default', name: 'Genel Defter' }]);
+    }
+  }, [userProfile?.uid]);
+
+  const detectGrammarCategory = (word: string, translation: string, sourceLang: string): string => {
+    const wClean = word.trim().toLowerCase();
+    const tClean = translation.trim().toLowerCase();
     
-    try {
-      let content = sourceText || "";
+    // 1. Sentence/Phrase Check (Cümle)
+    const wordCount = wClean.split(/\s+/).length;
+    const transWordCount = tClean.split(/\s+/).length;
+    
+    if (
+      wordCount > 3 || 
+      transWordCount > 3 || 
+      /[.!?]/.test(wClean) ||
+      /\b(is|are|was|were|have|has|had|will|can|should|could|must|would)\b/.test(wClean) ||
+      /(mı|mi|mu|mü|dir|dir|yordu|iyor|ecek|acak|meli|malı|tı|ti)\b/.test(tClean)
+    ) {
+      return "Cümle";
+    }
+    
+    // 2. Phrasal Verb (Deyimsel Fiil)
+    if ((sourceLang === 'en' && wordCount >= 2 && wordCount <= 3) || (sourceLang === 'tr' && transWordCount >= 2 && transWordCount <= 3)) {
+      const engExpr = sourceLang === 'en' ? wClean : tClean;
+      const firstWord = engExpr.split(/\s+/)[0];
+      const particles = ["up", "down", "out", "in", "off", "on", "away", "back", "over", "into", "through", "about", "after", "by", "along", "ahead", "with", "for", "to"];
+      const commonVerbs = ["get", "take", "make", "go", "come", "look", "turn", "set", "break", "run", "cut", "give", "put", "bring", "call", "carry", "keep", "hold", "pick", "show", "play", "catch", "stand", "fall", "layout", "deal", "fill", "point", "check", "wash", "pay", "pass"];
       
-      // If no source text/images, fetch youtube transcript
-      if (!content && (!sourceImages || sourceImages.length === 0)) {
-        content = await getYoutubeTranscript(currentLesson.videoUrl!);
-        if (!content || content.length < 50) throw new Error("Video altyazısı bulunamadı veya video içeriği çok kısa.");
+      const parts = engExpr.split(/\s+/);
+      const endsWithParticle = particles.includes(parts[parts.length - 1]);
+      const startsWithVerb = commonVerbs.includes(firstWord) || (firstWord.startsWith('to') && commonVerbs.includes(parts[1]));
+      
+      if (endsWithParticle || startsWithVerb) {
+        return "Phrasal Verb";
       }
+    }
 
-      setAiStatus({ type: 'info', message: 'İçerikler hazırlanıyor...' });
+    // 3. Verb (Fiil)
+    if (
+      wClean.startsWith('to ') || 
+      tClean.endsWith('mak') || 
+      tClean.endsWith('mek') ||
+      tClean.endsWith('mak.') ||
+      tClean.endsWith('mek.')
+    ) {
+      return "Fiil";
+    }
+
+    // 4. Adjective Phrase (Sıfat Tamlaması)
+    if (wordCount === 2 || transWordCount === 2) {
+      const engExpr = sourceLang === 'en' ? wClean : tClean;
+      const trExpr = sourceLang === 'tr' ? wClean : tClean;
+      const firstEng = engExpr.split(/\s+/)[0];
+      const firstTr = trExpr.split(/\s+/)[0];
       
-      let allGeneratedItems: any[] = [];
-      const totalSteps = Math.ceil(aiConfig.count / 5);
+      const adjectivesEng = ["good", "bad", "big", "small", "tall", "short", "hot", "cold", "hard", "easy", "new", "old", "fast", "slow", "happy", "sad", "dark", "heavy", "light", "young", "clear", "fresh", "clean", "dirty", "cheap", "expensive", "rich", "poor", "strong", "weak", "beautiful", "handsome", "large", "red", "blue", "green", "white", "black", "yellow"];
+      const adjectivesTr = ["güzel", "büyük", "küçük", "zor", "kolay", "hızlı", "yavaş", "genç", "yaşlı", "yeni", "eski", "mutlu", "üzgün", "sıcak", "soğuk", "kırmızı", "mavi", "yeşil", "beyaz", "siyah", "sarı", "temiz", "kirli", "ucuz", "pahalı", "zengin", "fakir", "güçlü", "zayıf"];
 
-      for (const type of aiConfig.genTypes) {
-        if (type !== 'test') {
-          setAiStatus({ type: 'info', message: `${type === 'flash' ? 'Flashcards' : 'Hafıza Şifreleri'} üretiliyor...` });
-          const batch = await generateMaterialsFromContent(
-            content,
-            aiConfig.count,
-            type === 'flash' ? 'flashcard' : 'mnemonic',
-            aiConfig.modelId,
-            { courseTitle: course.title, lessonTitle: currentLesson.title },
-            sourceImages
-          );
-          if (batch && batch.length > 0) {
-            allGeneratedItems = [...allGeneratedItems, ...batch.map((b: any) => ({ ...b, _genType: type }))];
-          }
-        } else if (sourceImages && sourceImages.length > 0) {
-          setAiStatus({ type: 'info', message: 'Görsellerden soru üretiliyor...' });
-          // Image generation logic
-          const batchImages = sourceImages; // For now all or chunked similarly
-          const batch = await extractQuestionsFromImage(batchImages[0], aiConfig.modelId);
-          if (batch && batch.length > 0) {
-            allGeneratedItems = [...allGeneratedItems, ...batch.map((b: any) => ({ ...b, _genType: 'test' }))];
-          }
-        } else {
-          // Text/Transcript generation logic
-          const BATCH_SIZE = 5;
-          const charsPerBatch = Math.floor(content.length / totalSteps);
-          let testsGenerated = 0;
+      const isEngAdj = firstEng.endsWith('ful') || firstEng.endsWith('less') || firstEng.endsWith('ish') || firstEng.endsWith('ous') || firstEng.endsWith('ive') || firstEng.endsWith('able') || firstEng.endsWith('ible') || adjectivesEng.includes(firstEng);
+      const isTrAdj = adjectivesTr.includes(firstTr) || firstTr.endsWith('li') || firstTr.endsWith('lık') || firstTr.endsWith('ci');
 
-          for (let i = 0; i < totalSteps; i++) {
-            const countToGenerate = Math.min(BATCH_SIZE, aiConfig.count - testsGenerated);
-            if (countToGenerate <= 0) break;
+      if (isEngAdj || isTrAdj) {
+        return "Sıfat Tamlaması";
+      }
+    }
 
-            const batchNum = i + 1;
-            setAiProgress({ current: allGeneratedItems.length, total: aiConfig.genTypes.length * aiConfig.count });
-            setAiStatus({ type: 'info', message: `Test Üretiliyor: Paket ${batchNum}/${totalSteps} işleniyor...` });
-            
-            const startChar = i * charsPerBatch;
-            const endChar = (i === totalSteps - 1) ? content.length : (i + 1) * charsPerBatch + 1000;
-            const currentChunk = content.substring(startChar, endChar);
+    // 5. Noun Phrase (İsim Tamlaması)
+    if (wordCount >= 2 || transWordCount >= 2) {
+      return "İsim Tamlaması";
+    }
 
-            try {
-              const batch = await generateQuestionsFromContent(
-                currentChunk,
-                countToGenerate,
-                aiConfig.modelId,
-                aiConfig.examType,
-                {
-                  courseTitle: course.title,
-                  lessonTitle: currentLesson.title,
-                  questionStyle: (() => { const s = QUESTION_STYLES.find(st => st.id === aiConfig.style); return s ? `${s.name} (${s.desc})` : undefined; })()
-                }
-              );
+    // 6. Adverb (Zarf)
+    if (wordCount === 1) {
+      const engWord = sourceLang === 'en' ? wClean : tClean;
+      const trWord = sourceLang === 'tr' ? wClean : tClean;
+      const commonAdverbs = ["never", "always", "sometimes", "often", "very", "too", "here", "there", "now", "then", "soon", "already", "still", "well"];
+      if (engWord.endsWith('ly') || commonAdverbs.includes(engWord) || trWord === "asla" || trWord === "her zaman" || trWord === "bazen" || trWord === "sık sık" || trWord === "hiç") {
+        return "Zarf";
+      }
+    }
 
-              if (batch && batch.length > 0) {
-                const formattedBatch = batch.map((q: any) => ({ ...q, _genType: 'test' }));
-                allGeneratedItems = [...allGeneratedItems, ...formattedBatch];
-                testsGenerated += batch.length;
-              }
+    // 7. Adjective (Sıfat)
+    if (wordCount === 1) {
+      const engWord = sourceLang === 'en' ? wClean : tClean;
+      const trWord = sourceLang === 'tr' ? wClean : tClean;
+      const adjectivesEng = ["good", "bad", "big", "small", "tall", "short", "hot", "cold", "hard", "easy", "new", "old", "fast", "slow", "happy", "sad", "dark", "heavy", "light", "young", "clear", "fresh", "clean", "dirty", "cheap", "expensive", "rich", "poor", "strong", "weak", "beautiful", "handsome", "large", "red", "blue", "green", "white", "black", "yellow"];
+      const adjectivesTr = ["güzel", "büyük", "küçük", "zor", "kolay", "hızlı", "yavaş", "genç", "yaşlı", "yeni", "eski", "mutlu", "üzgün", "sıcak", "soğuk", "kırmızı", "mavi", "yeşil", "beyaz", "siyah", "sarı", "temiz", "kirli", "ucuz", "pahalı", "zengin", "fakir", "güçlü", "zayıf"];
 
-              if (i < totalSteps - 1) {
-                await new Promise(r => setTimeout(r, 2000));
-              }
-            } catch (batchErr: any) {
-              console.error(`AI Batch ${batchNum} error:`, batchErr);
-              const errMsg = batchErr.message?.toLowerCase() || "";
-              
-              if (errMsg.includes("kota doldu") || errMsg.includes("exceeded your current quota")) {
-                throw new Error("GÜNLÜK KOTA DOLDU: Seçilen modelin ücretsiz günlük istek limiti tükendi.");
-              }
-              
-              if (batchErr.message?.includes("429") || batchErr.message?.toLowerCase().includes("limit") || errMsg.includes("hız limiti")) {
-                setAiStatus({ type: 'info', message: 'Hız limitine ulaşıldı. 15 saniye bekleniyor...' });
-                await new Promise(r => setTimeout(r, 15000));
-                i--; 
-                continue;
-              }
-              if (testsGenerated > 0) break;
-              else throw batchErr;
-            }
+      if (engWord.endsWith('ful') || engWord.endsWith('less') || engWord.endsWith('ish') || engWord.endsWith('ous') || engWord.endsWith('ive') || engWord.endsWith('able') || engWord.endsWith('ible') || adjectivesEng.includes(engWord) || adjectivesTr.includes(trWord)) {
+        return "Sıfat";
+      }
+    }
+
+    // 8. Noun (İsim)
+    return "İsim";
+  };
+
+  const generateSmartExample = (word: string, category: string): string => {
+    const w = word.trim();
+    const wLower = w.toLowerCase();
+    const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+    switch (category) {
+      case "Fiil":
+        const cleanVerb = wLower.startsWith('to ') ? w.substring(3).trim() : w;
+        return `She decided to ${cleanVerb} the task as soon as possible.`;
+      case "İsim":
+        return `The ${wLower} plays a crucial role in our daily operations.`;
+      case "Sıfat":
+        return `It is a very ${wLower} concept for everyone in the group to understand.`;
+      case "Zarf":
+        return `He carried out the entire investigation extremely ${wLower}.`;
+      case "Phrasal Verb":
+        return `We need to ${wLower} before making a final decision.`;
+      case "Cümle":
+        return cap(w);
+      case "Sıfat Tamlaması":
+        return `We must analyze this ${wLower} thoroughly before proceeding.`;
+      case "İsim Tamlaması":
+        return `The dynamic aspect of the ${wLower} remains highly influential.`;
+      default:
+        return `How can we use the word "${wLower}" in a real sentence?`;
+    }
+  };
+
+  const getExampleFromDictDataForCategory = (data: any, cat: string): string => {
+    if (!data || !Array.isArray(data) || !data[0]) return '';
+    
+    const targetPosList: string[] = [];
+    if (cat === 'Fiil') targetPosList.push('verb');
+    else if (cat === 'İsim') targetPosList.push('noun');
+    else if (cat === 'Sıfat') targetPosList.push('adjective');
+    else if (cat === 'Zarf') targetPosList.push('adverb');
+
+    if (targetPosList.length > 0) {
+      const meanings = data[0].meanings || [];
+      const matchedMeaning = meanings.find((m: any) => 
+        targetPosList.includes((m.partOfSpeech || '').toLowerCase())
+      );
+      if (matchedMeaning) {
+        for (const def of matchedMeaning.definitions || []) {
+          if (def.example) {
+            return def.example.charAt(0).toUpperCase() + def.example.slice(1);
           }
         }
       }
+    }
+    return '';
+  };
 
-      if (allGeneratedItems.length === 0) {
-        throw new Error("İçerik üretilemedi. Lütfen tekrar deneyin.");
+  const fetchExampleAndCategory = async (englishWord: string, fallbackCategory: string): Promise<{ example: string; category: string; rawData: any }> => {
+    try {
+      const cleanWord = englishWord.trim().toLowerCase().replace(/^(to\s+)/i, '');
+      if (cleanWord.split(/\s+/).length <= 2) {
+        const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`);
+        if (res.ok) {
+          const arr = await res.json();
+          if (Array.isArray(arr) && arr[0]) {
+            let foundExample = '';
+            let dictCategory = fallbackCategory;
+
+            // Map fallbackCategory to dictionary parts of speech
+            const targetPosList: string[] = [];
+            if (fallbackCategory === 'Fiil') targetPosList.push('verb');
+            else if (fallbackCategory === 'İsim') targetPosList.push('noun');
+            else if (fallbackCategory === 'Sıfat') targetPosList.push('adjective');
+            else if (fallbackCategory === 'Zarf') targetPosList.push('adverb');
+
+            // Find matching part of speech meaning
+            let matchedMeaning = null;
+            if (targetPosList.length > 0) {
+              matchedMeaning = (arr[0].meanings || []).find((m: any) => 
+                targetPosList.includes((m.partOfSpeech || '').toLowerCase())
+              );
+            }
+
+            if (matchedMeaning) {
+              const pos = (matchedMeaning.partOfSpeech || '').toLowerCase();
+              if (pos === 'verb') dictCategory = 'Fiil';
+              else if (pos === 'noun') dictCategory = 'İsim';
+              else if (pos === 'adjective') dictCategory = 'Sıfat';
+              else if (pos === 'adverb') dictCategory = 'Zarf';
+
+              for (const def of matchedMeaning.definitions || []) {
+                if (def.example) {
+                  foundExample = def.example;
+                  break;
+                }
+              }
+            } else {
+              // Fail-safe: if no exact POS match, check if the fallbackCategory is Verb/Noun and keep it
+              // while taking the first definition's example from the dictionary as context
+              const meanings = arr[0].meanings || [];
+              for (const meaning of meanings) {
+                for (const def of meaning.definitions || []) {
+                  if (def.example) {
+                    foundExample = def.example;
+                    break;
+                  }
+                }
+                if (foundExample) break;
+              }
+
+              const textCategories = ["Fiil", "İsim", "Sıfat", "Zarf", "Phrasal Verb", "Cümle", "Sıfat Tamlaması", "İsim Tamlaması"];
+              if (fallbackCategory === 'Kelime' || fallbackCategory === 'Diğer' || fallbackCategory === 'Kişisel') {
+                const firstMeaning = meanings[0];
+                if (firstMeaning) {
+                  const pos = (firstMeaning.partOfSpeech || '').toLowerCase();
+                  if (pos === 'verb') dictCategory = 'Fiil';
+                  else if (pos === 'noun') dictCategory = 'İsim';
+                  else if (pos === 'adjective') dictCategory = 'Sıfat';
+                  else if (pos === 'adverb') dictCategory = 'Zarf';
+                }
+              }
+            }
+
+            return {
+              example: foundExample ? (foundExample.charAt(0).toUpperCase() + foundExample.slice(1)) : '',
+              category: dictCategory,
+              rawData: arr
+            };
+          }
+        }
       }
+    } catch (e) {
+      console.warn("api.dictionaryapi.dev fetch error:", e);
+    }
+    return { example: '', category: fallbackCategory, rawData: null };
+  };
 
+  const generateSmartExampleWithTeaching = async (word: string, category: string, translation: string, dictionaryData?: any): Promise<string> => {
+    const w = word.trim();
+    const wLower = w.toLowerCase();
+    const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+    
+    // 1. Get english example
+    let enExample = '';
+    if (dictionaryData) {
+      enExample = getExampleFromDictDataForCategory(dictionaryData, category);
+    }
+    if (!enExample) {
+      // Fallback generator
+      switch (category) {
+        case "Fiil":
+          const cleanVerb = wLower.startsWith('to ') ? wLower.substring(3).trim() : wLower;
+          enExample = `She decided to ${cleanVerb} the task as soon as possible.`;
+          break;
+        case "İsim":
+          enExample = `The ${wLower} plays a crucial role in our daily operations.`;
+          break;
+        case "Sıfat":
+          enExample = `It is a very ${wLower} concept for everyone in the group to understand.`;
+          break;
+        case "Zarf":
+          enExample = `He carried out the entire investigation extremely ${wLower}.`;
+          break;
+        case "Phrasal Verb":
+          enExample = `We need to ${wLower} before making a final decision.`;
+          break;
+        case "Cümle":
+          enExample = cap(word);
+          break;
+        case "Sıfat Tamlaması":
+          enExample = `We must analyze this ${wLower} thoroughly before proceeding.`;
+          break;
+        case "İsim Tamlaması":
+          enExample = `The dynamic aspect of the ${wLower} remains highly influential.`;
+          break;
+        default:
+          enExample = `How can we use the word "${wLower}" in a real sentence?`;
+          break;
+      }
+    }
+    
+    // 2. Fetch Translation of that English sentence using Translate API (GTX)
+    let trExample = '';
+    try {
+      const transUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=tr&dt=t&q=${encodeURIComponent(enExample)}`;
+      const res = await fetch(transUrl);
+      const data = await res.json();
+      if (data && data[0]) {
+        trExample = data[0].map((s: any) => s[0] || '').join('').trim();
+      }
+    } catch (e) {
+      console.error("Error translating example:", e);
+    }
+    if (!trExample) {
+      trExample = "Örnek cümlenin Türkçe çevirisine şu an ulaşılamıyor.";
+    }
+    
+    // 3. Generate "Öğreti Notu" (Instructional note) using dictionaryData or standard template
+    let phoneticStr = '';
+    let synonymsStr = '';
+    
+    if (dictionaryData && Array.isArray(dictionaryData) && dictionaryData[0]) {
+      const item = dictionaryData[0];
+      phoneticStr = item.phonetic || (item.phonetics && item.phonetics.find((p: any) => p.text)?.text) || '';
+      
+      const synonymsSet = new Set<string>();
+      if (item.meanings) {
+        for (const m of item.meanings) {
+          if (m.synonyms) {
+            m.synonyms.forEach((syn: string) => {
+              if (synonymsSet.size < 3) synonymsSet.add(syn);
+            });
+          }
+        }
+      }
+      if (synonymsSet.size > 0) {
+        synonymsStr = Array.from(synonymsSet).join(', ');
+      }
+    }
+    
+    let note = '';
+    if (category === 'Cümle') {
+      note = `Çeviri Analizi: "${w}" yapısı Türkçe karşılığı ile eşleştirilmiştir. Cümle bazlı pratikler için mükemmeldir.`;
+    } else {
+      const phoneticPart = phoneticStr ? ` Okunuş: ${phoneticStr} |` : '';
+      const synonymPart = synonymsStr ? ` Eş Anlamlılar: ${synonymsStr} |` : '';
+      const categoryLabel = category.toUpperCase();
+      note = `Dilbilgisi Rehberi: [${wLower}] kelimesi bu cümlede bir ${categoryLabel} olarak yer alır.${phoneticPart}${synonymPart} Anlamı: "${translation}".`;
+    }
+    
+    return `${enExample} / ${trExample} [Öğreti Notu: ${note}]`;
+  };
+
+  // Real-time translation as the user writes, with 650ms debounce
+  useEffect(() => {
+    if (!customWord.trim()) {
+      setCustomTranslation("");
+      setCustomCategory("Kişisel");
+      setCustomExample("");
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setIsTranslatingWord(true);
+      try {
+        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=tr&dt=t&q=${encodeURIComponent(customWord.trim())}`;
+        const response = await fetch(url);
+        const data = await response.json();
+        
+        if (data && data[0]) {
+          const detected = (data[2] || 'en').toLowerCase();
+          let translationText = data[0].map((s: any) => s[0] || '').join('');
+          
+          let sourceLang = detected;
+          let targetLang = 'tr';
+
+          if (detected === 'tr') {
+            const flipUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=tr&tl=en&dt=t&q=${encodeURIComponent(customWord.trim())}`;
+            const flipResponse = await fetch(flipUrl);
+            const flipData = await flipResponse.json();
+            if (flipData && flipData[0]) {
+              translationText = flipData[0].map((s: any) => s[0] || '').join('');
+            }
+            sourceLang = 'tr';
+            targetLang = 'en';
+          } else {
+            sourceLang = 'en';
+            targetLang = 'tr';
+          }
+
+          const cleanedTranslation = translationText.replace(/<\/?[^>]+(>|$)/g, "").trim();
+          setCustomTranslation(cleanedTranslation);
+
+          // Auto-detect grammar category
+          const detectedCat = detectGrammarCategory(customWord.trim(), cleanedTranslation, sourceLang);
+          setCustomCategory(detectedCat);
+
+          // Fetch dictionary example and generate educational note using our teaching model
+          const englishWord = sourceLang === 'en' ? customWord.trim() : cleanedTranslation;
+          const dictRes = await fetchExampleAndCategory(englishWord, detectedCat);
+          const finalExample = await generateSmartExampleWithTeaching(
+            englishWord,
+            detectedCat,
+            cleanedTranslation,
+            dictRes.rawData
+          );
+          setCustomExample(finalExample);
+        }
+      } catch (e: any) {
+        console.error("Auto translate error in LessonView:", e);
+      } finally {
+        setIsTranslatingWord(false);
+      }
+    }, 650);
+
+    return () => clearTimeout(timer);
+  }, [customWord]);
+
+  const addNewNotebook = async (name: string) => {
+    if (!name.trim() || !userProfile?.uid) return;
+    try {
+      const { addDoc, collection, serverTimestamp } = await import('firebase/firestore');
+      const data = {
+        name: name.trim(),
+        createdAt: serverTimestamp()
+      };
+      const docRef = await addDoc(collection(db, 'users', userProfile.uid, 'personal_notebooks'), data);
+      const newBook = { id: docRef.id, name: name.trim() };
+      setPersonalNotebooks(prev => [...prev, newBook]);
+      setSelectedNotebookId(docRef.id);
+      setCelebration({ text: "Defter başarıyla oluşturuldu!", visible: true });
+      setTimeout(() => setCelebration({ text: '', visible: false }), 2000);
+    } catch (e) {
+      console.error("addNewNotebook failed", e);
+    }
+  };
+
+  const deleteNotebook = async (id: string) => {
+    if (id === 'default') {
+      alert("Varsayılan defter silinemez.");
+      return;
+    }
+    if (!window.confirm("Bu defteri silmek istediğinize emin misiniz? Defterin içindeki kelimeler silinmez, Genel Defter'e aktarılır.")) return;
+    try {
+      const { doc, deleteDoc, writeBatch, collection, getDocs, query, where } = await import('firebase/firestore');
+      
+      const batch = writeBatch(db);
+      const pSnapshot = await getDocs(query(
+        collection(db, 'users', userProfile.uid, 'personal_vocabulary'), 
+        where('notebookId', '==', id)
+      ));
+      
+      pSnapshot.docs.forEach((docSnap) => {
+        batch.update(docSnap.ref, { notebookId: 'default', notebookName: 'Genel Defter' });
+      });
+      await batch.commit();
+
+      await deleteDoc(doc(db, 'users', userProfile.uid, 'personal_notebooks', id));
+      
+      setPersonalNotebooks(prev => prev.filter(b => b.id !== id));
+      setVocabulary(p => p.map(vocab => {
+        if (vocab.isPersonal && vocab.notebookId === id) {
+          return { ...vocab, notebookId: 'default', notebookName: 'Genel Defter' };
+        }
+        return vocab;
+      }));
+      
+      if (selectedNotebookId === id) {
+        setSelectedNotebookId('default');
+      }
+      setCelebration({ text: "Defter silindi, kelimeler Genel Defter'e aktarıldı.", visible: true });
+      setTimeout(() => setCelebration({ text: '', visible: false }), 2500);
+    } catch (e) {
+      console.error("deleteNotebook failed", e);
+    }
+  };
+
+  const renameNotebook = async (id: string, newName: string) => {
+    if (!newName.trim() || !userProfile?.uid) return;
+    if (id === 'default') {
+      alert("Varsayılan defterin adı değiştirilemez.");
+      return;
+    }
+    try {
+      const { doc, updateDoc, writeBatch, collection, getDocs, query, where } = await import('firebase/firestore');
+      
+      // Update notebook document
+      await updateDoc(doc(db, 'users', userProfile.uid, 'personal_notebooks', id), {
+        name: newName.trim()
+      });
+
+      // Update vocabularies inside that notebook in Firestore via batch
+      const batch = writeBatch(db);
+      const pSnapshot = await getDocs(query(
+        collection(db, 'users', userProfile.uid, 'personal_vocabulary'), 
+        where('notebookId', '==', id)
+      ));
+      
+      pSnapshot.docs.forEach((docSnap) => {
+        batch.update(docSnap.ref, { notebookName: newName.trim() });
+      });
+      await batch.commit();
+
+      // Update state
+      setPersonalNotebooks(prev => prev.map(b => b.id === id ? { ...b, name: newName.trim() } : b));
+      setVocabulary(p => p.map(vocab => {
+        if (vocab.isPersonal && vocab.notebookId === id) {
+          return { ...vocab, notebookName: newName.trim() };
+        }
+        return vocab;
+      }));
+
+      setCelebration({ text: "Defter adı güncellendi!", visible: true });
+      setTimeout(() => setCelebration({ text: '', visible: false }), 2000);
+    } catch (e) {
+      console.error("renameNotebook failed", e);
+      alert("Defter adı güncellenirken bir hata oluştu: " + e);
+    }
+  };
+
+  const saveGeneratedQuestionsToFirebase = async (
+    allGeneratedItems: any[], 
+    freshSlides: any[], 
+    slidesGeneratedThisTurn: boolean
+  ) => {
+    const batchWriter = writeBatch(db);
+    let testDocId: string | null = null;
+    let summaryDocId: string | null = null;
+    let slideshowDocId: string | null = null;
+
+    const presentationTitle = aiConfig.testTitle.trim() || `${currentLesson.title} Slayt Sunumu`;
+
+    if (slidesGeneratedThisTurn && freshSlides.length > 0) {
+      setAiStatus({ type: 'info', message: 'Sunum şeması ders içeriğine işleniyor...' });
+      
+      const docRef = doc(db, 'courses', course.id, 'lessons', currentLesson.id);
+      await updateDoc(docRef, { 
+        slides: freshSlides,
+        slidesTitle: presentationTitle
+      });
+
+      const testsColl = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'tests');
+      const testDoc = doc(testsColl);
+      slideshowDocId = testDoc.id;
+
+      batchWriter.set(testDoc, {
+        title: presentationTitle,
+        order: tests.length,
+        createdAt: serverTimestamp(),
+        createdBy: userProfile?.uid || 'anonymous',
+        isAI: true,
+        isSlideshow: true,
+        slides: freshSlides
+      });
+    }
+
+    if (allGeneratedItems.length > 0) {
       setAiStatus({ type: 'info', message: `${allGeneratedItems.length} adet içerik kaydediliyor...` });
 
-      const batchWriter = writeBatch(db);
-
-      let testDocId: string | null = null;
       if (aiConfig.genTypes.includes('test')) {
-        const testsColl = collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'tests');
+        const testsColl = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'tests');
         const testDoc = doc(testsColl);
         testDocId = testDoc.id;
         
-        const suggestedTitle = aiConfig.testTitle.trim() || `AI: ${aiConfig.examType} (${new Date().toLocaleDateString('tr-TR')} ${new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })})`;
+        const suggestedTitle = aiConfig.testTitle.trim() || `${aiConfig.examType} Tarama Sınavı (${new Date().toLocaleDateString('tr-TR')} ${new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })})`;
 
         batchWriter.set(testDoc, {
           title: suggestedTitle,
-          order: tests.length,
+          order: tests.length + (slideshowDocId ? 1 : 0),
           createdAt: serverTimestamp(),
           createdBy: userProfile?.uid || 'anonymous',
           isAI: true
         });
       }
 
+      if (aiConfig.genTypes.includes('summary')) {
+        const testsColl = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'tests');
+        const testDoc = doc(testsColl);
+        summaryDocId = testDoc.id;
+        
+        const suggestedTitle = aiConfig.testTitle.trim() || `${aiConfig.examType} Konu Özeti (Nokta Atışı Bilgiler) (${new Date().toLocaleDateString('tr-TR')} ${new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })})`;
+
+        batchWriter.set(testDoc, {
+          title: suggestedTitle,
+          order: tests.length + (slideshowDocId ? 1 : 0) + (testDocId ? 1 : 0),
+          createdAt: serverTimestamp(),
+          createdBy: userProfile?.uid || 'anonymous',
+          isAI: true,
+          isSummary: true
+        });
+      }
+
       allGeneratedItems.forEach((item, idx) => {
         const type = item._genType || 'test';
-        const collPath = type === 'test' ? 'questions' : (type === 'flash' ? 'flashcards' : 'mnemonics');
-        const targetColl = collection(db, 'courses', course.id, 'lessons', currentLesson.id, collPath);
+        const collPath = (type === 'test' || type === 'summary') ? 'questions' : (type === 'flash' ? 'flashcards' : 'mnemonics');
+        const targetColl = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, collPath);
         const newDocRef = doc(targetColl);
         
         const { _genType, ...restItem } = item;
@@ -301,7 +1038,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
           ...restItem,
           courseId: course.id,
           lessonId: currentLesson.id,
-          order: type === 'test' ? questions.length + idx : (type === 'flash' ? flashcards.length + idx : mnemonics.length + idx),
+          order: (type === 'test' || type === 'summary') ? questions.length + idx : (type === 'flash' ? flashcards.length + idx : mnemonics.length + idx),
           createdAt: serverTimestamp(),
           createdBy: userProfile?.uid || 'anonymous',
           isAI: true
@@ -312,22 +1049,352 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
           if (data.text) data.text = formatExamTextUtil(data.text);
           if (data.options) data.options = data.options.map((o: string) => formatExamTextUtil(o));
           if (data.explanation) data.explanation = formatExamTextUtil(data.explanation);
+        } else if (type === 'summary') {
+          data.testId = summaryDocId;
+          data.isSummary = true;
+          if (data.text) data.text = formatExamTextUtil(data.text);
+          if (data.explanation) data.explanation = formatExamTextUtil(data.explanation);
         }
         
         batchWriter.set(newDocRef, data);
       });
+    }
 
-      await batchWriter.commit();
-      
+    await batchWriter.commit();
+
+    await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
+    
+    try {
       confetti({
         particleCount: 150,
         spread: 70,
         origin: { y: 0.6 }
       });
+    } catch (conErr) {
+      console.warn("Confetti failed:", conErr);
+    }
 
-      setAiStatus({ type: 'success', message: `${allGeneratedItems.length} adet içerik başarıyla oluşturuldu!` });
-      setTimeout(() => setAiStatus(null), 5000);
-      fetchContent(true);
+    const succMsg = slidesGeneratedThisTurn 
+      ? 'Ders şeması, PDF, PPTX ve şematik içerikler başarıyla üretildi!'
+      : `${allGeneratedItems.length} adet içerik başarıyla oluşturuldu!`;
+
+    setAiStatus({ type: 'success', message: succMsg });
+    setTimeout(() => setAiStatus(null), 5050);
+    
+    if (slidesGeneratedThisTurn && slideshowDocId) {
+      setSelectedTestId(slideshowDocId);
+      setIsPlayingSlideshow(true);
+    }
+
+    setAiPartialResults(null);
+    fetchContent(true);
+  };
+
+  const handleGenerateAiQuestions = async (sourceText?: string, sourceImages?: string[], resumePayload?: any) => {
+    if (!currentLesson.videoUrl && !sourceText && (!sourceImages || sourceImages.length === 0) && !resumePayload) return;
+    setIsGeneratingAI(true);
+    setAiStatus({ type: 'info', message: sourceImages ? 'Görseller analiz ediliyor...' : (sourceText ? 'Metin analiz ediliyor...' : 'Video içeriği analiz ediliyor...') });
+    
+    if (!resumePayload) {
+      setAiPartialResults(null);
+    }
+
+    try {
+      let content = resumePayload ? (resumePayload.sourceText || "") : (sourceText || "");
+      
+      // If no source text/images, fetch youtube transcript
+      if (!content && (!sourceImages || sourceImages.length === 0) && !resumePayload) {
+        content = await getYoutubeTranscript(currentLesson.videoUrl!);
+        if (!content || content.length < 50) throw new Error("Video altyazısı bulunamadı veya video içeriği çok kısa.");
+      }
+
+      setAiStatus({ type: 'info', message: 'İçerikler hazırlanıyor...' });
+      
+      let allGeneratedItems: any[] = resumePayload ? [...resumePayload.items] : [];
+      let existingQuestions: string[] = [];
+      try {
+        existingQuestions = await fetchExistingCourseQuestions(course.id);
+      } catch (exErr) {
+        console.warn("fetchExistingCourseQuestions failed:", exErr);
+      }
+      const BATCH_SIZE = 5;
+      const totalSteps = resumePayload ? resumePayload.totalSteps : Math.ceil(aiConfig.count / BATCH_SIZE);
+      let slidesGeneratedThisTurn = resumePayload ? resumePayload.slidesGeneratedThisTurn : false;
+      let freshSlides: any[] = resumePayload ? resumePayload.freshSlides : [];
+      const startStep = resumePayload ? resumePayload.currentStep : 0;
+
+      for (const type of aiConfig.genTypes) {
+        let itemsGenerated = resumePayload ? allGeneratedItems.filter(it => it._genType === type).length : 0;
+        
+        if (type === 'pdf' || type === 'pptx' || type === 'visual') {
+          if (!slidesGeneratedThisTurn) {
+            setAiStatus({ type: 'info', message: 'Kapsamlı Slayt & Konu Anlatım şeması hazırlanıyor...' });
+            
+            const slideCount = aiConfig.count || 6;
+            const res = await fetch("/api/gemini/generate-slides", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ 
+                text: content, 
+                count: slideCount,
+                examType: aiConfig.examType,
+                style: aiConfig.style,
+                customInstructions: aiConfig.customInstructions,
+                testTitle: aiConfig.testTitle,
+                model: aiConfig.modelId
+              })
+            });
+            
+            if (!res.ok) {
+              const textResponse = await res.text();
+              console.error("Non-ok response from generate-slides:", textResponse);
+              if (textResponse.trim().startsWith("<!doctype") || textResponse.trim().startsWith("<html")) {
+                throw new Error("Sunucudan geçersiz HTML yanıtı döndü. Lütfen sayfayı yenileyip tekrar deneyin veya sunucunun hazır olmasını bekleyin.");
+              } else {
+                let parsedErr;
+                try { parsedErr = JSON.parse(textResponse); } catch(x) {}
+                throw new Error(parsedErr?.error || parsedErr?.details || "Yapay zeka slayt/konu anlatımı modellemesi başarısız oldu.");
+              }
+            }
+            
+            const textResponse = await res.text();
+            let data: any;
+            try {
+              data = JSON.parse(textResponse);
+            } catch (jsonErr) {
+              console.error("Failed to parse JSON response:", textResponse);
+              if (textResponse.trim().startsWith("<!doctype") || textResponse.trim().startsWith("<html")) {
+                throw new Error("Sunucudan geçersiz HTML yanıtı döndü. Lütfen sayfayı yenileyip tekrar deneyin veya sunucunun hazır olmasını bekleyin.");
+              } else {
+                throw new Error("Yapay zekadan geçersiz veri formatı döndü: " + textResponse.substring(0, 100));
+              }
+            }
+            if (data.slides && data.slides.length > 0) {
+              freshSlides = data.slides.map((s: any, idx: number) => {
+                let bullets = s.bullets || s.points || s.content || s.items || [];
+                if (typeof bullets === 'string') {
+                  bullets = [bullets];
+                }
+                const imagePromptStr = s.imagePrompt || s.image_prompt || s.prompt || "";
+                return {
+                  id: `slide_${Date.now()}_${idx}`,
+                  title: s.title || s.slideTitle || s.heading || "Konu Anlatımı",
+                  bullets: Array.isArray(bullets) ? bullets.filter((b: any) => b !== null && b !== undefined).map(String) : [],
+                  imagePrompt: typeof imagePromptStr === 'string' ? imagePromptStr : ""
+                };
+              });
+              slidesGeneratedThisTurn = true;
+            }
+          }
+          
+          if (type === 'visual' && freshSlides.length > 0) {
+            setAiStatus({ type: 'info', message: 'Nanobana 2 akademisyen çizeri görsel diyagramları tasarlıyor...' });
+            for (let i = 0; i < freshSlides.length; i++) {
+              if (freshSlides[i].imageUrl) continue;
+              
+              setAiStatus({ type: 'info', message: `Şematik Görsel (${i+1}/${freshSlides.length}) üretiliyor...` });
+              try {
+                const promptContext = `SLAYT BAŞLIĞI: "${freshSlides[i].title}". 
+SLAYT İÇERİĞİ/MADDELERİ:
+${freshSlides[i].bullets.map((b: any) => `- ${b}`).join("\n")}
+
+TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilgileri şematize eden, akademik düzeyde görsel bir bilgi kartı / zihin haritası / slayt şablonu çizimi üret. Görselde konuyla alakalı simgeler, şematik gösterimler ve temiz tipografi bulunmalıdır.
+ÖZEL DETAY: ${freshSlides[i].imagePrompt || 'Konu ile doğrudan ilişkili akademik çizim.'}`;
+
+                const imgRes = await fetch("/api/gemini/generate-image", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    prompt: promptContext,
+                    aspectRatio: "4:3"
+                  })
+                });
+                if (imgRes.ok) {
+                  const imgText = await imgRes.text();
+                  try {
+                    const imgData = JSON.parse(imgText);
+                    if (imgData.imageUrl) {
+                      freshSlides[i].imageUrl = imgData.imageUrl;
+                    }
+                  } catch (e) {
+                    console.error("Failed to parse image response JSON:", imgText);
+                  }
+                }
+              } catch (imgErr) {
+                console.error(`Slide ${i} image generation failed, skipping...`, imgErr);
+              }
+              await new Promise(r => setTimeout(r, 1500));
+            }
+          }
+          continue;
+        }
+        
+        if (sourceImages && sourceImages.length > 0 && type === 'test') {
+          setAiStatus({ type: 'info', message: 'Görsellerden soru üretiliyor...' });
+          
+          const IMG_BATCH_SIZE = 4;
+          const imgBatches = [];
+          for (let i = 0; i < sourceImages.length; i += IMG_BATCH_SIZE) {
+            imgBatches.push(sourceImages.slice(i, i + IMG_BATCH_SIZE));
+          }
+          const questionsPerBatch = Math.ceil(aiConfig.count / imgBatches.length);
+          
+          for (let i = startStep; i < imgBatches.length; i++) {
+             setAiStatus({ type: 'info', message: `Görsel Paketi ${i + 1}/${imgBatches.length} işleniyor...` });
+             try {
+                const batch = await generateQuestionsFromImages(
+                   imgBatches[i], 
+                   questionsPerBatch, 
+                   aiConfig.modelId, 
+                   aiConfig.examType,
+                   {
+                     courseTitle: course.title,
+                     lessonTitle: currentLesson.title,
+                     questionStyle: (() => { const s = QUESTION_STYLES.find(st => st.id === aiConfig.style); return s ? `${s.name} (${s.desc})` : undefined; })()
+                   }
+                );
+                if (batch && batch.length > 0) {
+                  allGeneratedItems = [...allGeneratedItems, ...batch.map((b: any) => ({ ...b, _genType: 'test' }))];
+                  itemsGenerated += batch.length;
+                }
+                if (i < imgBatches.length - 1) {
+                  await new Promise(r => setTimeout(r, 4500));
+                }
+             } catch (err: any) {
+                console.error(`AI Image Batch ${i + 1} error:`, err);
+                const errMsg = err.message?.toLowerCase() || '';
+                
+                if (errMsg.includes("kota doldu") || errMsg.includes("exceeded your current quota") || errMsg.includes("limit") || errMsg.includes("quota") || errMsg.includes("429")) {
+                  setAiPartialResults({
+                    items: allGeneratedItems,
+                    sourceText: content,
+                    sourceImages,
+                    currentStep: i,
+                    totalSteps: imgBatches.length,
+                    examType: aiConfig.examType,
+                    style: aiConfig.style,
+                    testTitle: aiConfig.testTitle,
+                    genTypes: aiConfig.genTypes,
+                    slidesGeneratedThisTurn,
+                    freshSlides
+                  });
+                  throw new Error("GÜNLÜK KOTA DOLDU: Seçilen modelin ücretsiz günlük istek limiti tükendi.");
+                }
+
+                if (errMsg.includes("429") || errMsg.includes("limit")) {
+                  setAiStatus({ type: 'info', message: 'Hız limitine ulaşıldı. 15 saniye bekleniyor...' });
+                  await new Promise(r => setTimeout(r, 15000));
+                  i--; 
+                  continue;
+                }
+             }
+          }
+        } else {
+          // Chunked text/transcript generation logic
+          const charsPerBatch = Math.floor(content.length / totalSteps);
+          
+          for (let i = startStep; i < totalSteps; i++) {
+            const countToGenerate = Math.min(BATCH_SIZE, aiConfig.count - itemsGenerated);
+            if (countToGenerate <= 0) break;
+
+            const batchNum = i + 1;
+            setAiProgress({ current: allGeneratedItems.length, total: aiConfig.genTypes.length * aiConfig.count });
+            setAiStatus({ type: 'info', message: `${type.toUpperCase()} Üretiliyor: Paket ${batchNum}/${totalSteps} işleniyor...` });
+            
+            const startChar = i * charsPerBatch;
+            const endChar = (i === totalSteps - 1) ? content.length : (i + 1) * charsPerBatch + 1000;
+            const currentChunk = content.substring(startChar, endChar);
+
+            try {
+              let batch = [];
+              if (type === 'test') {
+                 batch = await generateQuestionsFromContent(
+                   currentChunk,
+                   countToGenerate,
+                   aiConfig.modelId,
+                   aiConfig.examType,
+                   {
+                     courseTitle: course.title,
+                     lessonTitle: currentLesson.title,
+                     questionStyle: (() => { const s = QUESTION_STYLES.find(st => st.id === aiConfig.style); return s ? `${s.name} (${s.desc})` : undefined; })(),
+                     existingSharedQuestions: existingQuestions
+                   }
+                 );
+              } else {
+                 batch = await generateMaterialsFromContent(
+                   currentChunk,
+                   countToGenerate,
+                   type === 'flash' ? 'flashcard' : (type === 'summary' ? 'summary' : 'mnemonic'),
+                   aiConfig.modelId,
+                   { courseTitle: course.title, lessonTitle: currentLesson.title, examType: aiConfig.examType },
+                   sourceImages
+                 );
+              }
+
+              if (batch && batch.length > 0) {
+                const formattedBatch = batch.map((q: any, bIdx: number) => {
+                  if (type === 'summary') {
+                    return {
+                      text: q.title ? `### ${q.title}\n\n${q.content}` : q.content,
+                      explanation: q.tip || "",
+                      isSummary: true,
+                      options: [],
+                      correctAnswer: -1,
+                      _genType: 'summary',
+                      order: bIdx
+                    };
+                  }
+                  return { ...q, _genType: type };
+                });
+                allGeneratedItems = [...allGeneratedItems, ...formattedBatch];
+                itemsGenerated += batch.length;
+              }
+
+              if (i < totalSteps - 1) {
+                // RPM / Quota protection: 4.5s delay to stay < 15 RPM natively
+                await new Promise(r => setTimeout(r, 4500));
+              }
+            } catch (batchErr: any) {
+              console.error(`AI Batch ${batchNum} error:`, batchErr);
+              const errMsg = batchErr.message?.toLowerCase() || String(batchErr).toLowerCase();
+              
+              if (errMsg.includes("kota doldu") || errMsg.includes("exceeded your current quota") || errMsg.includes("limit") || errMsg.includes("quota") || errMsg.includes("exhausted") || errMsg.includes("429")) {
+                setAiPartialResults({
+                  items: allGeneratedItems,
+                  sourceText: content,
+                  sourceImages,
+                  currentStep: i,
+                  totalSteps,
+                  examType: aiConfig.examType,
+                  style: aiConfig.style,
+                  testTitle: aiConfig.testTitle,
+                  genTypes: aiConfig.genTypes,
+                  slidesGeneratedThisTurn,
+                  freshSlides
+                });
+                throw new Error("GÜNLÜK KOTA DOLDU: Seçilen modelin ücretsiz günlük istek limiti tükendi.");
+              }
+              
+              if (errMsg.includes("429") || errMsg.includes("limit") || errMsg.includes("hız limiti")) {
+                setAiStatus({ type: 'info', message: 'Hız limitine ulaşıldı. 15 saniye bekleniyor...' });
+                await new Promise(r => setTimeout(r, 15000));
+                i--; // Retry this chunk
+                continue;
+              }
+              
+              // Skip failed chunk instead of halting entirely
+              setAiStatus({ type: 'info', message: `Paket ${batchNum} oluşturulamadı. Geçiliyor...` });
+              await new Promise(r => setTimeout(r, 2000));
+            }
+          }
+        }
+      }
+
+      if (allGeneratedItems.length === 0 && !slidesGeneratedThisTurn) {
+        throw new Error("İçerik üretilemedi. Lütfen tekrar deneyin.");
+      }
+
+      await saveGeneratedQuestionsToFirebase(allGeneratedItems, freshSlides, slidesGeneratedThisTurn);
     } catch (err: any) {
       console.error("AI Generation failed:", err);
       let errorMsg = err.message || "Beklenmedik bir hata oluştu.";
@@ -374,12 +1441,32 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
           const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
           const pdf = await loadingTask.promise;
           let fullText = '';
-          for (let i = 1; i <= pdf.numPages; i++) {
-            const page = await pdf.getPage(i);
-            const textContent = await page.getTextContent();
-            fullText += textContent.items.map((item: any) => item.str).join(' ') + '\n';
+          
+          if (useVisionAI) {
+            setAiStatus({ type: 'info', message: 'Profesyonel OCR: Sayfalar yüksek çözünürlükte okutuluyor...' });
+            const allBase64Images: string[] = [];
+            for (let i = 1; i <= pdf.numPages; i++) {
+              setAiStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} OCR için hazırlanıyor...` });
+              const page = await pdf.getPage(i);
+              const viewport = page.getViewport({ scale: isTabletMode ? 1.8 : 2.5 }); 
+              const canvas = document.createElement('canvas');
+              const context = canvas.getContext('2d');
+              canvas.height = viewport.height;
+              canvas.width = viewport.width;
+              await page.render({ canvasContext: context!, viewport: viewport }).promise;
+              const base64Image = canvas.toDataURL('image/jpeg', 0.85); 
+              allBase64Images.push(base64Image);
+            }
+            await handleGenerateAiQuestions(undefined, allBase64Images);
+            return;
+          } else {
+            for (let i = 1; i <= pdf.numPages; i++) {
+              const page = await pdf.getPage(i);
+              const textContent = await page.getTextContent();
+              fullText += textContent.items.map((item: any) => item.str).join(' ') + '\n';
+            }
+            extractedText = fullText;
           }
-          extractedText = fullText;
         } else if (fileType === 'docx') {
           const arrayBuffer = await file.arrayBuffer();
           const result = await mammoth.extractRawText({ arrayBuffer });
@@ -433,35 +1520,80 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     }
   };
 
-  const handleQuickGenerate = async () => {
+   const handleQuickGenerate = async () => {
     if (isQuickGenerating) return;
     setIsQuickGenerating(true);
     setAiStatus({ type: 'info', message: 'Yapay Zeka deneme sorularını bağımsız olarak üretiyor...' });
 
     try {
-      const generatedQuestions = await generateQuestionsFromContent(
-        "", 
-        Math.min(quickGenQuestionCount, 40), // max 40
-        quickGenModelId,
-        quickGenExamType,
-        {
-          courseTitle: quickGenSubject,
-          lessonTitle: currentLesson.title,
-          trialType: quickGenTrialType
-        }
-      );
+      let existingQuestions: string[] = [];
+      try {
+        existingQuestions = await fetchExistingCourseQuestions(course.id);
+      } catch (exErr) {
+        console.warn("fetchExistingCourseQuestions failed:", exErr);
+      }
+
+      let generatedQuestions: any[] = [];
+      const BATCH_SIZE = 10;
+      const totalSteps = Math.ceil(quickGenQuestionCount / BATCH_SIZE);
+      
+      for (let i = 0; i < totalSteps; i++) {
+         const countToGenerate = Math.min(BATCH_SIZE, quickGenQuestionCount - generatedQuestions.length);
+         if (countToGenerate <= 0) break;
+         
+         setAiStatus({ type: 'info', message: `Yapay Zeka Soruları Üretiyor: Paket ${i + 1}/${totalSteps} işleniyor...` });
+         
+         try {
+           const batch = await generateQuestionsFromContent(
+             "",
+             countToGenerate,
+             quickGenModelId,
+             quickGenExamType,
+             {
+               courseTitle: quickGenSubject,
+               lessonTitle: currentLesson.title,
+               trialType: quickGenTrialType,
+               existingSharedQuestions: existingQuestions
+             }
+           );
+           
+           if (batch && batch.length > 0) {
+              generatedQuestions = [...generatedQuestions, ...batch];
+           }
+           
+           if (i < totalSteps - 1) {
+             await new Promise(r => setTimeout(r, 4500));
+           }
+         } catch (batchErr: any) {
+           console.error(`AI QuickGen Batch ${i + 1} error:`, batchErr);
+           const errMsg = batchErr.message?.toLowerCase() || '';
+           if (errMsg.includes("kota doldu") || errMsg.includes("exceeded your current quota")) {
+             throw new Error("GÜNLÜK KOTA DOLDU: Seçilen modelin ücretsiz günlük istek limiti tükendi.");
+           }
+           if (errMsg.includes("429") || errMsg.includes("limit") || errMsg.includes("hız limiti")) {
+             setAiStatus({ type: 'info', message: 'Hız limitine ulaşıldı. 15 saniye bekleniyor...' });
+             await new Promise(r => setTimeout(r, 15000));
+             i--; 
+             continue;
+           }
+           // skip chunk on unknown error
+           setAiStatus({ type: 'info', message: `Paket ${i + 1} atlanıyor...` });
+           await new Promise(r => setTimeout(r, 2000));
+         }
+      }
 
       if (generatedQuestions && generatedQuestions.length > 0) {
+        setAiStatus({ type: 'info', message: `${generatedQuestions.length} soru veritabanına kaydediliyor...` });
         const batch = writeBatch(db);
-        const testsCol = collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'tests');
-        const questionsCol = collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'questions');
+        const testsCol = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'tests');
+        const questionsCol = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'questions');
         const newTestRef = doc(testsCol);
 
         const examLabel = EXAM_TYPES.find(e => e.id === quickGenExamType)?.name || quickGenExamType;
         const trialLabel = TRIAL_TYPES.find(t => t.id === quickGenTrialType)?.name || quickGenTrialType;
 
         batch.set(newTestRef, {
-          title: `AI Üretimi - ${examLabel} ${trialLabel} (${quickGenQuestionCount} Soru)`,
+          title: `${examLabel} Tarama Testi - ${trialLabel} (${generatedQuestions.length} Soru)`,
           createdAt: serverTimestamp(),
           isAI: true,
           createdBy: userProfile?.uid || 'system'
@@ -513,6 +1645,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       await setDoc(doc(db, 'courses', course.id, 'lessons', currentLesson.id, 'tests', testId), {
         title: newTestTitle.trim()
       }, { merge: true });
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       
       setAiStatus({ type: 'success', message: 'Test adı güncellendi.' });
       setTimeout(() => setAiStatus(null), 3000);
@@ -527,14 +1660,24 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     }
   };
   // Data splitting for workshops
-  const systemTests = tests.filter(t => !t.isAI || !t.createdBy || t.createdBy === 'system' || (isAdmin && t.isAI && !t.createdBy));
+  const systemTests = tests.filter(t => isAdmin || !t.isAI || !t.createdBy || t.createdBy === 'system' || t.createdBy === userProfile?.uid);
   const personalTests = tests.filter(t => t.createdBy === userProfile?.uid);
   
-  const systemFlashcards = flashcards.filter(f => !f.isAI || !f.createdBy || f.createdBy === 'system');
-  const personalFlashcards = flashcards.filter(f => f.createdBy === userProfile?.uid);
+  const systemFlashcards = flashcards.filter(f => isAdmin || !f.isAI || !f.createdBy || f.createdBy === 'system' || f.createdBy === userProfile?.uid);
+  const personalFlashcards = flashcards.filter(f => 
+    f.createdBy === userProfile?.uid || 
+    !f.createdBy || 
+    f.createdBy === 'system' || 
+    f.createdBy === 'anonymous'
+  );
   
-  const systemMnemonics = mnemonics.filter(m => !m.isAI || !m.createdBy || m.createdBy === 'system');
-  const personalMnemonics = mnemonics.filter(m => m.createdBy === userProfile?.uid);
+  const systemMnemonics = mnemonics.filter(m => isAdmin || !m.isAI || !m.createdBy || m.createdBy === 'system' || m.createdBy === userProfile?.uid);
+  const personalMnemonics = mnemonics.filter(m => 
+    m.createdBy === userProfile?.uid || 
+    !m.createdBy || 
+    m.createdBy === 'system' || 
+    m.createdBy === 'anonymous'
+  );
 
   // Group helpers for Workshop items
   const groupedFlashcards = React.useMemo(() => {
@@ -630,6 +1773,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     if (confirmDelete !== "SİL") return;
     try {
       await deleteDoc(doc(db, 'courses', course.id, 'lessons', currentLesson.id, 'flashcards', id));
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       setAiStatus({ type: 'success', message: 'Kart silindi.' });
       setTimeout(() => setAiStatus(null), 3000);
       fetchContent(true);
@@ -651,6 +1795,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         batch.set(docRef, { deckName: newName }, { merge: true });
       });
       await batch.commit();
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       setAiStatus({ type: 'success', message: 'Set adlandırıldı.' });
       setTimeout(() => setAiStatus(null), 3000);
       setRenamingFlashcardDeckKey(null);
@@ -671,6 +1816,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         batch.delete(docRef);
       });
       await batch.commit();
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       setAiStatus({ type: 'success', message: 'Set silindi.' });
       setTimeout(() => setAiStatus(null), 3000);
       fetchContent(true);
@@ -692,6 +1838,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         batch.set(docRef, { deckName: newName }, { merge: true });
       });
       await batch.commit();
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       setAiStatus({ type: 'success', message: 'Şifre seti adlandırıldı.' });
       setTimeout(() => setAiStatus(null), 3000);
       setRenamingMnemonicDeckKey(null);
@@ -712,6 +1859,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         batch.delete(docRef);
       });
       await batch.commit();
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       setAiStatus({ type: 'success', message: 'Şifre seti silindi.' });
       setTimeout(() => setAiStatus(null), 3000);
       fetchContent(true);
@@ -726,6 +1874,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       await setDoc(doc(db, 'courses', course.id, 'lessons', currentLesson.id, 'flashcards', id), {
         front: newCardTitle.trim()
       }, { merge: true });
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       setAiStatus({ type: 'success', message: 'Kart güncellendi.' });
       setTimeout(() => setAiStatus(null), 3000);
       setRenamingCardId(null);
@@ -741,6 +1890,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     if (confirmDelete !== "SİL") return;
     try {
       await deleteDoc(doc(db, 'courses', course.id, 'lessons', currentLesson.id, 'mnemonics', id));
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       setAiStatus({ type: 'success', message: 'Şifre silindi.' });
       setTimeout(() => setAiStatus(null), 3000);
       fetchContent(true);
@@ -755,6 +1905,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       await setDoc(doc(db, 'courses', course.id, 'lessons', currentLesson.id, 'mnemonics', id), {
         term: newMnemonicTitle.trim()
       }, { merge: true });
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
       setAiStatus({ type: 'success', message: 'Şifre güncellendi.' });
       setTimeout(() => setAiStatus(null), 3000);
       setRenamingMnemonicId(null);
@@ -807,36 +1958,6 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     };
   }, []);
 
-  // Orientation Lock for Okey
-  useEffect(() => {
-    const lockLandscape = async () => {
-      try {
-        if (gameType === 'okey' && window.innerWidth < 1024) { 
-          if (screen.orientation && 'lock' in screen.orientation) {
-            // @ts-ignore - lock might not be in all TS defs
-            await screen.orientation.lock('landscape').catch(() => {});
-          }
-        } else if (gameType !== 'okey') {
-          if (screen.orientation && 'unlock' in screen.orientation) {
-            screen.orientation.unlock();
-          }
-        }
-      } catch (err) {
-        console.warn('Orientation lock failed:', err);
-      }
-    };
-
-    lockLandscape();
-    
-    return () => {
-      try {
-        if (screen.orientation && 'unlock' in screen.orientation) {
-           screen.orientation.unlock();
-        }
-      } catch (e) {}
-    };
-  }, [gameType]);
-
   const handleTextSelection = (e?: any) => {
     const selection = window.getSelection();
     const text = selection?.toString().trim();
@@ -854,6 +1975,8 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         });
         setShowSelectionPopup(true);
         setSelectionTranslation('');
+        setSelectionExample('');
+        setSelectionIsGeneratingExample(false);
         setTargetLang('TR');
         translateSelection(text);
       }
@@ -872,6 +1995,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     const text = textToTranslate || selectedText;
     if (!text) return;
     setIsTranslating(true);
+    setSelectionExample('');
     try {
       // First try identifying and translating to TR
       const response = await fetch(
@@ -889,6 +2013,9 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         const detected = data[2] ? data[2].toLowerCase() : 'auto';
         setDetectedLang(detected.toUpperCase());
 
+        let finalWordEn = '';
+        let finalTranslationTr = '';
+
         // If detected language is Turkish, change target to English and re-translate
         if (detected === 'tr') {
           const enResponse = await fetch(
@@ -897,18 +2024,42 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
           const enData = await enResponse.json();
           if (enData && enData[0]) {
             const enFullTrans = enData[0].map((s: any) => s[0] || '').join('');
-            setSelectionTranslation(enFullTrans.replace(/<\/?[^>]+(>|$)/g, "").replace(/["']/g, '').trim());
+            const cleanEn = enFullTrans.replace(/<\/?[^>]+(>|$)/g, "").replace(/["']/g, '').trim();
+            setSelectionTranslation(cleanEn);
             setTargetLang('EN');
-            return;
+            
+            finalWordEn = cleanEn;
+            finalTranslationTr = text.trim();
           }
+        } else {
+          const cleanTranslation = fullTranslation
+            .replace(/<\/?[^>]+(>|$)/g, "")
+            .replace(/["']/g, '')
+            .trim();
+          setSelectionTranslation(cleanTranslation);
+          setTargetLang('TR');
+          
+          finalWordEn = text.trim();
+          finalTranslationTr = cleanTranslation;
         }
 
-        const cleanTranslation = fullTranslation
-          .replace(/<\/?[^>]+(>|$)/g, "")
-          .replace(/["']/g, '')
-          .trim();
-        setSelectionTranslation(cleanTranslation);
-        setTargetLang('TR');
+        if (finalWordEn && finalTranslationTr) {
+          const detectedCat = detectGrammarCategory(finalWordEn, finalTranslationTr, 'en');
+          setSelectionIsGeneratingExample(true);
+          fetchExampleAndCategory(finalWordEn, detectedCat).then(async (dictRes) => {
+            const finalExample = await generateSmartExampleWithTeaching(
+              finalWordEn,
+              detectedCat,
+              finalTranslationTr,
+              dictRes.rawData
+            );
+            setSelectionExample(finalExample);
+          }).catch(err => {
+            console.error("Error generating selection model example:", err);
+          }).finally(() => {
+            setSelectionIsGeneratingExample(false);
+          });
+        }
       } else {
         setSelectionTranslation("");
       }
@@ -926,7 +2077,9 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     // MATHEMATICAL QUOTA OPTIMIZATION: Check for duplicates before write
     // This reduces redundant Firestore writes by 100% for existing data.
     const normalizedWord = selectedText.trim().toLowerCase();
-    const isDuplicate = vocabulary.some(v => v.word.trim().toLowerCase() === normalizedWord);
+    const isDuplicate = target === 'personal'
+      ? vocabulary.some(v => v.word.trim().toLowerCase() === normalizedWord && v.isPersonal && (v.notebookId === selectedNotebookId || (selectedNotebookId === 'default' && (!v.notebookId || v.notebookId === 'default'))))
+      : vocabulary.some(v => v.word.trim().toLowerCase() === normalizedWord && !v.isPersonal);
     
     if (isDuplicate) {
       setCelebration({ text: "Bu kelime zaten var!", visible: true });
@@ -937,19 +2090,38 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
 
     try {
       const { addDoc, collection, serverTimestamp } = await import('firebase/firestore');
+      const notebookObj = target === 'personal'
+        ? (personalNotebooks.find(b => b.id === selectedNotebookId) || { id: 'default', name: 'Genel Defter' })
+        : null;
+
+      // Generate teaching model example
+      let finalExample = selectionExample;
+      if (!finalExample) {
+        const detectedCat = detectGrammarCategory(selectedText.trim(), selectionTranslation, 'en');
+        const dictRes = await fetchExampleAndCategory(selectedText.trim(), detectedCat);
+        finalExample = await generateSmartExampleWithTeaching(
+          selectedText.trim(),
+          detectedCat,
+          selectionTranslation,
+          dictRes.rawData
+        );
+      }
+
       const wordData: any = {
         courseId: course.id,
         lessonId: currentLesson.id,
         word: selectedText,
         translation: selectionTranslation,
         category: target === 'personal' ? 'Kişisel' : 'Genel',
+        example: finalExample,
         order: vocabulary.length,
         createdAt: serverTimestamp(),
-        isPersonal: target === 'personal'
+        isPersonal: target === 'personal',
+        ...(notebookObj ? { notebookId: notebookObj.id, notebookName: notebookObj.name } : {})
       };
       
       const collPath = target === 'system' 
-        ? collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'vocabulary')
+        ? collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'vocabulary')
         : collection(db, 'users', userProfile.uid, 'personal_vocabulary');
 
       const docRef = await addDoc(collPath, wordData);
@@ -979,8 +2151,172 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     }
   };
 
+  const addManualPersonalWord = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!customWord.trim() || !customTranslation.trim()) return;
+
+    const normalizedWord = customWord.trim().toLowerCase();
+    const isDuplicate = vocabulary.some(v => v.word.trim().toLowerCase() === normalizedWord && v.isPersonal && (v.notebookId === selectedNotebookId || (selectedNotebookId === 'default' && (!v.notebookId || v.notebookId === 'default'))));
+    
+    if (isDuplicate) {
+      setCelebration({ text: "Bu kelime zaten var!", visible: true });
+      setTimeout(() => setCelebration({ text: '', visible: false }), 2000);
+      return;
+    }
+
+    setIsSavingWord(true);
+    try {
+      const { addDoc, collection, serverTimestamp } = await import('firebase/firestore');
+      const notebookObj = personalNotebooks.find(b => b.id === selectedNotebookId) || { id: 'default', name: 'Genel Defter' };
+      const wordData: any = {
+        courseId: course.id,
+        lessonId: currentLesson.id,
+        word: customWord.trim(),
+        translation: customTranslation.trim(),
+        category: customCategory.trim() || 'Kişisel',
+        example: customExample.trim(),
+        order: vocabulary.length,
+        createdAt: serverTimestamp(),
+        isPersonal: true,
+        notebookId: notebookObj.id,
+        notebookName: notebookObj.name
+      };
+      
+      const collPath = collection(db, 'users', userProfile.uid, 'personal_vocabulary');
+      const docRef = await addDoc(collPath, wordData);
+      
+      const newVocab = { id: docRef.id, ...wordData } as Vocabulary;
+      setVocabulary(prev => [...prev, newVocab]);
+      
+      // Update cache
+      const cached = JSON.parse(localStorage.getItem(`cache_vocab_${currentLesson.id}`) || '[]');
+      localStorage.setItem(`cache_vocab_${currentLesson.id}`, JSON.stringify([...cached, newVocab]));
+
+      confetti({
+        particleCount: 50,
+        spread: 60,
+        origin: { y: 0.8 },
+        colors: ['#6366f1', '#a855f7', '#ffffff']
+      });
+      
+      setCustomWord("");
+      setCustomTranslation("");
+      setCustomCategory("Kişisel");
+      setCustomExample("");
+      setCelebration({ text: "Kelime başarıyla eklendi!", visible: true });
+      setTimeout(() => setCelebration({ text: '', visible: false }), 2000);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${userProfile.uid}/personal_vocabulary`);
+    } finally {
+      setIsSavingWord(false);
+    }
+  };
+
+  const deletePersonalWord = async (id: string) => {
+    if (!window.confirm("Bu kelimeyi silmek istediğinize emin misiniz?")) return;
+    try {
+      const { doc, deleteDoc } = await import('firebase/firestore');
+      await deleteDoc(doc(db, 'users', userProfile.uid, 'personal_vocabulary', id));
+      
+      setVocabulary(prev => prev.filter(v => v.id !== id));
+      
+      // Update cache
+      const cached = JSON.parse(localStorage.getItem(`cache_vocab_${currentLesson.id}`) || '[]');
+      localStorage.setItem(`cache_vocab_${currentLesson.id}`, JSON.stringify(cached.filter((v: any) => v.id !== id)));
+      
+      setCelebration({ text: "Kelime silindi!", visible: true });
+      setTimeout(() => setCelebration({ text: '', visible: false }), 1500);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${userProfile.uid}/personal_vocabulary/${id}`);
+    }
+  };
+
+  const autoDetectLanguage = (text: string): 'en' | 'tr' => {
+    const clean = text.trim().toLowerCase();
+    if (!clean) return 'en';
+    const turkishChars = /[ğüşöçıİĞÜŞÖÇ]/;
+    if (turkishChars.test(clean)) return 'tr';
+    
+    const turkishCommon = /\b(ve|bir|bu|ile|da|de|için|ne|o|çok|her|gibi|ya|daha|kendi|olan|olarak|şimdi|ama|ancak|çünkü|ise|böyle|şu|mi|mı|mu|mü)\b/i;
+    if (turkishCommon.test(clean)) return 'tr';
+
+    const englishCommon = /\b(the|and|a|of|to|in|is|you|that|it|he|was|for|on|are|as|with|his|they|i|at|be|this|have|from|or|by|one|had|but|not|what|all|were|we|when|your|can|said|there|use|an|each|which|she|do|how|their|if|will|up)\b/i;
+    if (englishCommon.test(clean)) return 'en';
+
+    const matchedTurkishUnique = (clean.match(/[ığüşöç]/g) || []).length;
+    const matchedEnglishUnique = (clean.match(/[qwvx]/g) || []).length;
+    if (matchedTurkishUnique > matchedEnglishUnique) return 'tr';
+    return 'en';
+  };
+
+  const handleAutoTranslate = async () => {
+    if (!customWord.trim()) {
+      alert("Lütfen önce bir kelime, deyim veya cümle yazın.");
+      return;
+    }
+    setIsTranslatingWord(true);
+    try {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=tr&dt=t&q=${encodeURIComponent(customWord.trim())}`;
+      const response = await fetch(url);
+      const data = await response.json();
+      
+      if (data && data[0]) {
+        const detected = (data[2] || 'en').toLowerCase();
+        let translationText = data[0].map((s: any) => s[0] || '').join('');
+        
+        let sourceLang = detected;
+        let targetLang = 'tr';
+
+        if (detected === 'tr') {
+          const flipUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=tr&tl=en&dt=t&q=${encodeURIComponent(customWord.trim())}`;
+          const flipResponse = await fetch(flipUrl);
+          const flipData = await flipResponse.json();
+          if (flipData && flipData[0]) {
+            translationText = flipData[0].map((s: any) => s[0] || '').join('');
+          }
+          sourceLang = 'tr';
+          targetLang = 'en';
+        } else {
+          sourceLang = 'en';
+          targetLang = 'tr';
+        }
+
+        const cleanedTranslation = translationText.replace(/<\/?[^>]+(>|$)/g, "").trim();
+        setCustomTranslation(cleanedTranslation);
+        
+        const detectedCat = detectGrammarCategory(customWord.trim(), cleanedTranslation, sourceLang);
+        setCustomCategory(detectedCat);
+
+        // Fetch dictionary example and generate educational note using our teaching model
+        const englishWord = sourceLang === 'en' ? customWord.trim() : cleanedTranslation;
+        const dictRes = await fetchExampleAndCategory(englishWord, detectedCat);
+        const finalExample = await generateSmartExampleWithTeaching(
+          englishWord,
+          detectedCat,
+          cleanedTranslation,
+          dictRes.rawData
+        );
+        setCustomExample(finalExample);
+
+        setCelebration({ text: `Çeviri Başarılı! (${sourceLang.toUpperCase()} ➔ ${targetLang.toUpperCase()})`, visible: true });
+        setTimeout(() => setCelebration({ text: '', visible: false }), 2000);
+      }
+    } catch (e: any) {
+      console.error(e);
+      alert("Otomatik çeviri başarısız oldu: " + (e.message || e));
+    } finally {
+      setIsTranslatingWord(false);
+    }
+  };
+
   const playSpeech = (text: string, language: string = 'en', forceRestart: boolean = false) => {
     const synth = window.speechSynthesis;
+
+    // Detect language if it is set to 'en' but looks Turkish
+    let resolvedLang = language;
+    if (language === 'en' || language === 'auto') {
+      resolvedLang = autoDetectLanguage(text);
+    }
 
     // 1. GÜVENİLİR DURDURMA (TOGGLE)
     if (!forceRestart && (synth.speaking || isPlayingSpeech)) {
@@ -991,7 +2327,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     
     // Konuşmaya başlamadan önce her şeyi temizle
     synth.cancel();
-    lastSpeechRef.current = { text, language };
+    lastSpeechRef.current = { text, language: resolvedLang };
 
     // Metni temizle (Gereksiz karakterleri kaldır)
     // HTML etiketlerini ve markdown işaretlerini temizle
@@ -1017,8 +2353,8 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         'es': 'es-ES'
       };
       
-      const targetLang = language.toLowerCase();
-      const langCode = langMap[targetLang] || (language.includes('-') ? language : 'en-US');
+      const targetLang = resolvedLang.toLowerCase();
+      const langCode = langMap[targetLang] || (resolvedLang.includes('-') ? resolvedLang : 'en-US');
       const targetPrefix = langCode.split('-')[0].toLowerCase();
       
       const utterance = new SpeechSynthesisUtterance(cleanText);
@@ -1232,6 +2568,13 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       return [...questions].sort(() => Math.random() - 0.5);
     }
     if (selectedTestId === 'orphaned') return questions.filter(q => !q.testId || !tests.find(t => t.id === q.testId));
+    
+    // Check if test is a branch exam
+    const activeTest = tests.find(t => t.id === selectedTestId);
+    if (activeTest?.isBranchExam && activeTest.questions) {
+      return activeTest.questions;
+    }
+    
     return questions.filter(q => q.testId === selectedTestId);
   }, [selectedTestId, questions, tests]);
 
@@ -1243,7 +2586,17 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
 
   const currentThemeConfig = theme;
   
+  const [isContentCollapsed, setIsContentCollapsed] = useState(true);
+
+  useEffect(() => {
+    setIsContentCollapsed(true);
+  }, [lesson?.id]);
+
   const [currentLesson, setCurrentLesson] = useState<Lesson>(lesson);
+
+  const filteredPodcasts = useMemo(() => {
+    return savedPodcasts.filter(pod => pod.lessonId === currentLesson.id);
+  }, [savedPodcasts, currentLesson.id]);
 
   // Subscribe to real-time updates for the current lesson document
   useEffect(() => {
@@ -1386,83 +2739,86 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     const localVersion = parseInt(localStorage.getItem(localVersionKey) || '0');
     const globalLocalVersion = parseInt(localStorage.getItem(globalLocalVersionKey) || '0');
 
-    // If cache is fresh and versions match, skip reads
-    // Check both lesson-specific version and global sync version
-    // remoteVersion can be 0 (never updated by admin yet), which is fine.
-    const hasData = questions.length > 0 || localStorage.getItem(`cache_questions_${currentLesson.id}`);
-    
-    const isCacheValid = !forceHeader && 
-                        hasData &&
+    // Mathematically minimize quota: if versions match, force reading from Firestore's IndexedDB cache
+    const isVersionMatch = !forceHeader && 
+                        localVersion > 0 && 
                         localVersion >= remoteVersion && 
                         globalLocalVersion >= globalRemoteVersion;
 
-    if (isCacheValid) {
-      // Even if cache is valid, we must ensure state is populated from localStorage if empty
-      if (questions.length === 0) {
-        const cachedQuestions = localStorage.getItem(`cache_questions_${currentLesson.id}`);
-        if (cachedQuestions) setQuestions(JSON.parse(cachedQuestions));
-      }
-      if (tests.length === 0) {
-        const cachedTests = localStorage.getItem(`cache_tests_${currentLesson.id}`);
-        if (cachedTests) setTests(JSON.parse(cachedTests));
-      }
-      if (vocabulary.length === 0) {
-        const cachedVocab = localStorage.getItem(`cache_vocab_${currentLesson.id}`);
-        if (cachedVocab) setVocabulary(JSON.parse(cachedVocab));
-      }
-      if (subLessons.length === 0) {
-        const cachedSubs = localStorage.getItem(`cache_sublessons_${currentLesson.id}`);
-        if (cachedSubs) setSubLessons(JSON.parse(cachedSubs));
-      }
-      if (flashcards.length === 0) {
-        const cachedFlash = localStorage.getItem(`cache_flashcards_${currentLesson.id}`);
-        if (cachedFlash) setFlashcards(JSON.parse(cachedFlash));
-      }
-      if (mnemonics.length === 0) {
-        const cachedMne = localStorage.getItem(`cache_mnemonics_${currentLesson.id}`);
-        if (cachedMne) setMnemonics(JSON.parse(cachedMne));
-      }
-      setLoading(false);
-      return;
-    }
-
     setLoading(true);
+
+    const helperFetch = async (q: any, isVersionMatch: boolean) => {
+        let snapshot;
+        const { getDocsFromCache, getDocsFromServer, getDocs } = await import('firebase/firestore');
+        try {
+            if (isVersionMatch) {
+                try {
+                    snapshot = await getDocsFromCache(q);
+                    if (snapshot.empty) {
+                        snapshot = await getDocsFromServer(q);
+                    }
+                } catch (cacheErr) {
+                    snapshot = await getDocsFromServer(q);
+                }
+            } else {
+                snapshot = await getDocsFromServer(q);
+            }
+        } catch (serverErr) {
+            // Ultimate fallback to offline cache if network fails
+            snapshot = await getDocs(q);
+        }
+        return snapshot;
+    };
 
     const fetchQuestions = async () => {
       try {
         const q = query(
-          collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'questions'),
+          collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'questions'),
           limit(5000)
         );
-        const snapshot = await getDocs(q);
+        const snapshot = await helperFetch(q, isVersionMatch);
         const fetchedQuestions = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Question));
         fetchedQuestions.sort((a, b) => (a.order || 0) - (b.order || 0));
         setQuestions(fetchedQuestions);
-        localStorage.setItem(`cache_questions_${currentLesson.id}`, JSON.stringify(fetchedQuestions));
+        try { localStorage.setItem(`cache_questions_${currentLesson.id}`, JSON.stringify(fetchedQuestions)); } catch (e) { console.warn('Cache quota exceeded'); }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, `courses/${course.id}/lessons/${currentLesson.id}/questions`);
+        console.error("fetchQuestions completely failed:", err);
       }
     };
 
     const fetchTests = async () => {
       try {
-        const tq = query(collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'tests'), limit(200));
-        const snapshot = await getDocs(tq);
+        const tq = query(collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'tests'), limit(200));
+        const snapshot = await helperFetch(tq, isVersionMatch);
         const fetchedTests = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Test)).sort((a, b) => (a.order || 0) - (b.order || 0));
         setTests(fetchedTests);
-        localStorage.setItem(`cache_tests_${currentLesson.id}`, JSON.stringify(fetchedTests));
+        try { localStorage.setItem(`cache_tests_${currentLesson.id}`, JSON.stringify(fetchedTests)); } catch (e) { console.warn('Cache quota exceeded'); }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, `courses/${course.id}/lessons/${currentLesson.id}/tests`);
+        console.error("fetchTests failed", err);
       }
     };
 
     const fetchVocab = async () => {
       try {
-        const vq = query(collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'vocabulary'), limit(5000));
-        const snapshot = await getDocs(vq);
+        const vq = query(collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'vocabulary'), limit(5000));
+        const snapshot = await helperFetch(vq, isVersionMatch);
         const fetchedVocab = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Vocabulary));
         
-        // Also fetch personal vocab for this lesson
+        let globalVocab: any[] = [];
+        try {
+          const gq = query(collection(db, 'global_vocabulary'), limit(2000));
+          const gSnapshot = await helperFetch(gq, false);
+          globalVocab = gSnapshot.docs
+            .map(docSnap => ({ id: docSnap.id, isPersonal: false, ...docSnap.data() }))
+            .filter((v: any) => {
+              const courseMatch = !v.courseId || v.courseId === course.id;
+              const lessonMatch = !v.lessonId || v.lessonId === currentLesson.id;
+              return courseMatch && lessonMatch && (v.showInWorkshop !== false);
+            });
+        } catch (ge) {
+          console.error("fetch global_vocabulary failed", ge);
+        }
+
         let personalVocab: any[] = [];
         if (userProfile?.uid) {
           try {
@@ -1471,53 +2827,98 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
               where('lessonId', '==', currentLesson.id),
               limit(500)
             );
-            const pSnapshot = await getDocs(pvq);
+            const pSnapshot = await helperFetch(pvq, isVersionMatch);
             personalVocab = pSnapshot.docs.map(doc => ({ id: doc.id, isPersonal: true, ...doc.data() }));
-          } catch (e) {
-            console.warn("Personal vocab fetch failed", e);
-          }
+          } catch (e) {}
         }
         
-        const combinedVocab = [...fetchedVocab, ...personalVocab];
+        const combinedAdmin = [...fetchedVocab, ...globalVocab];
+        const seenKeys = new Set();
+        const dedupedAdmin = combinedAdmin.filter(v => {
+          const w = v.word?.trim().toLowerCase();
+          const t = v.translation?.trim().toLowerCase();
+          if (!w) return false;
+          const key = `${w}_${t}`;
+          if (seenKeys.has(key)) return false;
+          seenKeys.add(key);
+          return true;
+        });
+
+        const combinedVocab = [...dedupedAdmin, ...personalVocab];
         setVocabulary(combinedVocab);
-        localStorage.setItem(`cache_vocab_${currentLesson.id}`, JSON.stringify(combinedVocab));
+        try { localStorage.setItem(`cache_vocab_${currentLesson.id}`, JSON.stringify(combinedVocab)); } catch (e) { console.warn('Cache quota exceeded'); }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, `courses/${course.id}/lessons/${currentLesson.id}/vocabulary`);
+        console.error("fetchVocab failed", err);
       }
     };
 
     const fetchSubLessons = async () => {
       try {
-        const sq = query(collection(db, 'courses', course.id, 'lessons'), where('parentLessonId', '==', currentLesson.id));
-        const snapshot = await getDocs(sq);
+        const sq = query(collection(db, 'courses', activeCourseId, 'lessons'), where('parentLessonId', '==', activeLessonId));
+        const snapshot = await helperFetch(sq, isVersionMatch);
         let filtered = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Lesson)).sort((a, b) => (a.order || 0) - (b.order || 0));
+        if (isShortcut) {
+          filtered = filtered.map(l => ({ ...l, isShortcut: true, shortcutTo: { courseId: activeCourseId, lessonId: l.id } }));
+        }
         if (userProfile?.role !== 'admin') filtered = filtered.filter(l => l.isPublic !== false);
         setSubLessons(filtered);
-        localStorage.setItem(`cache_sublessons_${currentLesson.id}`, JSON.stringify(filtered));
+        try { localStorage.setItem(`cache_sublessons_${currentLesson.id}`, JSON.stringify(filtered)); } catch (e) { console.warn('Cache quota exceeded'); }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, `courses/${course.id}/lessons`);
+        console.error("fetchSubLessons failed", err);
       }
     };
 
     const fetchFlashcards = async () => {
       try {
-        const snapshot = await getDocs(query(collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'flashcards'), limit(100)));
+        const fq = query(collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'flashcards'), limit(100));
+        const snapshot = await helperFetch(fq, isVersionMatch);
         const fetched = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
-        setFlashcards(fetched);
-        localStorage.setItem(`cache_flashcards_${currentLesson.id}`, JSON.stringify(fetched));
+        
+        // Merge with local storage cache to prevent empty cloud state from deleting locally generated items
+        let localCards: any[] = [];
+        try {
+          const cached = localStorage.getItem(`cache_flashcards_${currentLesson.id}`);
+          if (cached) {
+            localCards = JSON.parse(cached);
+          }
+        } catch(e) {}
+
+        const combinedMap = new Map<string, any>();
+        localCards.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+        fetched.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+
+        const finalized = Array.from(combinedMap.values());
+        setFlashcards(finalized);
+        try { localStorage.setItem(`cache_flashcards_${currentLesson.id}`, JSON.stringify(finalized)); } catch (e) { console.warn('Cache quota exceeded'); }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, `courses/${course.id}/lessons/${currentLesson.id}/flashcards`);
+        console.error("fetchFlashcards failed", err);
       }
     };
 
     const fetchMnemonics = async () => {
       try {
-        const snapshot = await getDocs(query(collection(db, 'courses', course.id, 'lessons', currentLesson.id, 'mnemonics'), limit(100)));
+        const mq = query(collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'mnemonics'), limit(100));
+        const snapshot = await helperFetch(mq, isVersionMatch);
         const fetched = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
-        setMnemonics(fetched);
-        localStorage.setItem(`cache_mnemonics_${currentLesson.id}`, JSON.stringify(fetched));
+        
+        // Merge with local storage cache to prevent empty cloud state from deleting locally generated items
+        let localMnemonics: any[] = [];
+        try {
+          const cached = localStorage.getItem(`cache_mnemonics_${currentLesson.id}`);
+          if (cached) {
+            localMnemonics = JSON.parse(cached);
+          }
+        } catch(e) {}
+
+        const combinedMap = new Map<string, any>();
+        localMnemonics.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+        fetched.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+
+        const finalized = Array.from(combinedMap.values());
+        setMnemonics(finalized);
+        try { localStorage.setItem(`cache_mnemonics_${currentLesson.id}`, JSON.stringify(finalized)); } catch (e) { console.warn('Cache quota exceeded'); }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, `courses/${course.id}/lessons/${currentLesson.id}/mnemonics`);
+        console.error("fetchMnemonics failed", err);
       }
     };
 
@@ -1561,6 +2962,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [quizSelectedAnswer, setQuizSelectedAnswer] = useState<string | null>(null);
   const [quizIsCorrect, setQuizIsCorrect] = useState<boolean | null>(null);
   const [quizShowResult, setQuizShowResult] = useState(false);
+  const [quizShowHint, setQuizShowHint] = useState(false);
   
   // Eşleştirme Oyunu İleri Durumu
   const [matchingEn, setMatchingEn] = useState<any[]>([]);
@@ -1571,44 +2973,21 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [matchingScore, setMatchingScore] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [revealedWords, setRevealedWords] = useState<Set<string>>(new Set());
+  const [matchingPool, setMatchingPool] = useState<any[]>([]);
+  const [matchingCurrentOffset, setMatchingCurrentOffset] = useState<number>(0);
+  const [matchingFinished, setMatchingFinished] = useState<boolean>(false);
 
-  // Okey & Batak State
-  const [okeyRack, setOkeyRack] = useState<any[]>([]);
-  const [okeyTarget, setOkeyTarget] = useState<any>(null);
-  const [okeyOptions, setOkeyOptions] = useState<any[]>([]);
-  const [okeyStatus, setOkeyStatus] = useState<'waiting' | 'quiz' | 'drawing'>('waiting');
-  const [draggedTileIndex, setDraggedTileIndex] = useState<number | null>(null);
-  const [okeyOpenedSets, setOkeyOpenedSets] = useState<any[][]>([]);
-  const [okeyBotSets, setOkeyBotSets] = useState<any[][][]>([[], [], []]);
-  const [okeyIndicator, setOkeyIndicator] = useState<any>(null);
-  const [okeyTurn, setOkeyTurn] = useState(0);
-  const [okeyDiscards, setOkeyDiscards] = useState<any[][]>([[], [], [], []]);
-  const [okeyCenterCount, setOkeyCenterCount] = useState(101);
-  const [recentlyDrawnTile, setRecentlyDrawnTile] = useState<number | null>(null);
-  const [okeyTimeLeft, setOkeyTimeLeft] = useState(30);
-  const [okeyChips, setOkeyChips] = useState(3750);
-  const [okeyMode, setOkeyMode] = useState<'normal' | 'folding' | 'pairs'>('normal');
-
-  // Okey Sorting Helpers
-  const sortOkeySequences = () => {
-    const sorted = [...okeyRack].sort((a, b) => {
-      if (a.color !== b.color) return a.color.localeCompare(b.color);
-      return a.value - b.value;
-    });
-    setOkeyRack(sorted);
-    setRecentlyDrawnTile(null);
+  const loadMatchingBatch = (pool: any[], offset: number) => {
+    const nextFive = pool.slice(offset, offset + 5);
+    const en = [...nextFive].sort(() => Math.random() - 0.5);
+    const tr = [...nextFive].sort(() => Math.random() - 0.5);
+    setMatchingEn(en);
+    setMatchingTr(tr);
+    setMatchingMatches([]);
+    setMatchingCurrentOffset(offset);
   };
 
-  const sortOkeyPairs = () => {
-    const sorted = [...okeyRack].sort((a, b) => {
-      if (a.value !== b.value) return a.value - b.value;
-      return a.color.localeCompare(b.color);
-    });
-    setOkeyRack(sorted);
-    setRecentlyDrawnTile(null);
-  };
-  
-  const [batakHand, setBatakHand] = useState<any[]>([]);
+  // Batak State
   const [batakTable, setBatakTable] = useState<any[]>([]);
   const [batakTarget, setBatakTarget] = useState<any>(null);
   const [batakOptions, setBatakOptions] = useState<any[]>([]);
@@ -1616,130 +2995,6 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [batakKoz, setBatakKoz] = useState<string>('♠');
   const [batakScores, setBatakScores] = useState({ user: 0, ai1: 0, ai2: 0, ai3: 0 });
   const [batakTurn, setBatakTurn] = useState<number>(0); // 0: User, 1-3: AI
-
-  // Okey Logic Helpers
-  const checkOkeySets = (rack: any[]) => {
-    // Advanced Per detection for 101
-    const perler: any[][] = [];
-    
-    // Sort rack to find perler easily
-    const sorted = [...rack].sort((a,b) => a.value - b.value);
-    
-    // 1. Same value, unique colors
-    const values = [...new Set(rack.map(t => t.value))];
-    values.forEach(v => {
-      const sameVal = rack.filter(t => t.value === v);
-      // Unique colors
-      const uniqueColors: any[] = [];
-      const seen = new Set();
-      sameVal.forEach(t => {
-        if (!seen.has(t.color)) {
-          seen.add(t.color);
-          uniqueColors.push(t);
-        }
-      });
-      if (uniqueColors.length >= 3) perler.push(uniqueColors);
-    });
-
-    // 2. Sequential same color
-    const colors = ['text-neutral-900', 'text-red-500', 'text-blue-500', 'text-amber-500'];
-    colors.forEach(c => {
-      const sameColor = rack.filter(t => t.color === c).sort((a,b) => a.value - b.value);
-      let currentPer: any[] = [];
-      for (let i = 0; i < sameColor.length; i++) {
-        if (currentPer.length === 0 || sameColor[i].value === currentPer[currentPer.length-1].value + 1) {
-          currentPer.push(sameColor[i]);
-        } else {
-          if (currentPer.length >= 3) perler.push([...currentPer]);
-          currentPer = [sameColor[i]];
-        }
-      }
-      if (currentPer.length >= 3) perler.push([...currentPer]);
-    });
-
-    return perler;
-  };
-
-  const calculateOkeyScore = (sets: any[][]) => {
-    return sets.flat().reduce((acc, curr) => acc + curr.value, 0);
-  };
-
-  const swapTiles = (idx1: number, idx2: number) => {
-    const newRack = [...okeyRack];
-    const temp = newRack[idx1];
-    newRack[idx1] = newRack[idx2];
-    newRack[idx2] = temp;
-    setOkeyRack(newRack);
-    setRecentlyDrawnTile(null);
-  };
-
-  const simulateOkeyAI = () => {
-    if (okeyTurn === 0 || okeyStatus !== 'waiting' || gameType !== 'okey') return;
-    
-    setTimeout(() => {
-      // AI draws
-      setOkeyCenterCount(prev => prev - 1);
-      
-      // AI throws (randomly for now, but visible)
-      const colors = ['text-neutral-900', 'text-red-500', 'text-blue-500', 'text-amber-500'];
-      const thrownTile = { value: Math.floor(Math.random() * 13) + 1, color: colors[Math.floor(Math.random() * colors.length)] };
-      
-      setOkeyDiscards(prev => {
-        const next = [...prev];
-        next[okeyTurn] = [...next[okeyTurn], thrownTile];
-        return next;
-      });
-      
-      // Chance to open sets
-      if (Math.random() > 0.8) {
-        const dummySet = Array.from({ length: 3 }, () => ({
-          value: Math.floor(Math.random() * 13) + 1,
-          color: colors[Math.floor(Math.random() * colors.length)]
-        }));
-        setOkeyBotSets(prev => {
-          const next = [...prev];
-          next[okeyTurn - 1] = [...next[okeyTurn - 1], dummySet];
-          return next;
-        });
-      }
-
-      setOkeyTurn(prev => (prev + 1) % 4);
-    }, 1500);
-  };
-
-  useEffect(() => {
-    if (gameType === 'okey' && okeyTurn !== 0 && okeyStatus === 'waiting') {
-      simulateOkeyAI();
-    }
-  }, [okeyTurn, okeyStatus, gameType]);
-
-  useEffect(() => {
-    let timer: any;
-    if (gameType === 'okey' && okeyTurn === 0 && okeyTimeLeft > 0) {
-      timer = setInterval(() => {
-        setOkeyTimeLeft(prev => prev - 1);
-      }, 1000);
-    }
-    return () => clearInterval(timer);
-  }, [gameType, okeyTurn, okeyTimeLeft]);
-
-  useEffect(() => {
-    if (gameType === 'okey' && okeyTimeLeft === 0 && okeyTurn === 0) {
-      if (okeyRack.length >= 22) {
-        const newRack = [...okeyRack];
-        const thrownTile = newRack.pop();
-        setOkeyRack(newRack);
-        setRecentlyDrawnTile(null);
-        setOkeyDiscards(prev => {
-          const next = [...prev];
-          next[0] = [...next[0], thrownTile];
-          return next;
-        });
-        setOkeyTurn(1);
-        setOkeyTimeLeft(30);
-      }
-    }
-  }, [okeyTimeLeft, okeyTurn, gameType, okeyRack]);
 
   // Batak Logic Helpers
   const getBatakCardValue = (card: any) => {
@@ -1801,15 +3056,62 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     }
   }, [batakTurn, batakTable, batakStatus]);
 
+  const adminNotebooks = useMemo(() => {
+    const adminWords = vocabulary.filter(v => !v.isPersonal);
+    const notebooksMap = new Map<string, string>();
+    notebooksMap.set('default', 'Sırça Akademi Atölyesi');
+    
+    adminWords.forEach(w => {
+      if (w.notebookName && w.notebookId) {
+        notebooksMap.set(w.notebookId, w.notebookName);
+      } else if (w.notebookName) {
+        const generatedId = w.notebookName.trim().toLowerCase().replace(/[^a-z0-9]/g, '_') || 'default';
+        notebooksMap.set(generatedId, w.notebookName);
+      }
+    });
+
+    return Array.from(notebooksMap.entries()).map(([id, name]) => ({ id, name }));
+  }, [vocabulary]);
+
+  const currentSourceVocab = useMemo(() => {
+    if (workshopSource === 'admin') {
+      const adminWords = vocabulary.filter(v => !v.isPersonal);
+      if (selectedAdminNotebookId === 'all') {
+        return adminWords;
+      }
+      return adminWords.filter(v => {
+        const wordNotebookId = v.notebookId || (v.notebookName ? v.notebookName.trim().toLowerCase().replace(/[^a-z0-9]/g, '_') : 'default');
+        return wordNotebookId === selectedAdminNotebookId || (selectedAdminNotebookId === 'default' && (!v.notebookId && !v.notebookName));
+      });
+    } else if (workshopSource === 'personal') {
+      if (selectedNotebookId === 'all') {
+        return vocabulary.filter(v => v.isPersonal);
+      }
+      return vocabulary.filter(v => v.isPersonal && (v.notebookId === selectedNotebookId || (selectedNotebookId === 'default' && (!v.notebookId || v.notebookId === 'default'))));
+    }
+    return vocabulary;
+  }, [vocabulary, workshopSource, selectedNotebookId, selectedAdminNotebookId]);
+
   useEffect(() => {
-    if (gameType === 'okey' && vocabulary.length > 0) {
+    setGameType(null);
+    setSelectedCategory(null);
+  }, [workshopSource]);
+
+  useEffect(() => {
+    if (gameType === 'okey' && currentSourceVocab.length > 0) {
       // Initialize Okey 101 Rack (21 tiles)
       const colors = ['text-neutral-900', 'text-red-500', 'text-blue-500', 'text-amber-500'];
-      const rack = Array.from({ length: 21 }, (_, i) => ({
+      let rack: any[] = Array.from({ length: 21 }, (_, i) => ({
         id: Math.random().toString(36).substr(2, 9) + i,
         value: Math.floor(Math.random() * 13) + 1,
         color: colors[Math.floor(Math.random() * colors.length)]
       })).sort((a, b) => a.value - b.value);
+      
+      // Pad to exactly 22 slots for the grid drag & drop
+      while (rack.length < 22) {
+        rack.push({ id: 'empty-' + Math.random().toString(36).substr(2, 9), isEmpty: true });
+      }
+      
       setOkeyRack(rack);
       setOkeyIndicator({
         value: Math.floor(Math.random() * 13) + 1,
@@ -1821,7 +3123,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       setOkeyTurn(0);
       setOkeyCenterCount(101);
       setOkeyStatus('waiting');
-    } else if (gameType === 'batak' && vocabulary.length > 0) {
+    } else if (gameType === 'batak' && currentSourceVocab.length > 0) {
       // Initialize Batak Hand (13 cards)
       const suits = ['♠', '♥', '♦', '♣'];
       const values = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
@@ -1831,22 +3133,21 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       }));
       setBatakHand(hand);
       setBatakStatus('waiting');
-    } else if (gameType === 'matching' && vocabulary.length > 0) {
+    } else if (gameType === 'matching' && currentSourceVocab.length > 0) {
       const filtered = selectedCategory 
-        ? vocabulary.filter(v => v.category === selectedCategory)
-        : vocabulary;
-      const en = [...filtered].sort(() => Math.random() - 0.5);
-      const tr = [...filtered].sort(() => Math.random() - 0.5);
-      setMatchingEn(en);
-      setMatchingTr(tr);
-      setMatchingMatches([]);
+        ? currentSourceVocab.filter(v => v.category === selectedCategory)
+        : currentSourceVocab;
+      const pool = [...filtered].sort(() => Math.random() - 0.5);
+      setMatchingPool(pool);
       setMatchingScore(0);
       setSelectedEn(null);
       setSelectedTr(null);
-    } else if (gameType === 'quiz' && vocabulary.length > 0) {
+      setMatchingFinished(false);
+      loadMatchingBatch(pool, 0);
+    } else if (gameType === 'quiz' && currentSourceVocab.length > 0) {
       const filtered = selectedCategory 
-        ? vocabulary.filter(v => v.category === selectedCategory)
-        : vocabulary;
+        ? currentSourceVocab.filter(v => v.category === selectedCategory)
+        : currentSourceVocab;
       setQuizIndex(0);
       setQuizScore(0);
       setQuizShowResult(false);
@@ -1864,10 +3165,10 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       };
       
       loadFilteredQuiz(0);
-    } else if (gameType === 'lego' && vocabulary.length > 0) {
+    } else if (gameType === 'lego' && currentSourceVocab.length > 0) {
       const filtered = selectedCategory 
-        ? vocabulary.filter(v => v.category === selectedCategory)
-        : vocabulary;
+        ? currentSourceVocab.filter(v => v.category === selectedCategory)
+        : currentSourceVocab;
       const initialLego = filtered.map(v => {
         const isSentence = v.word.includes(' ');
         const parts = isSentence ? v.word.split(' ') : v.word.split('');
@@ -1882,14 +3183,14 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       setShuffledVocab(initialLego);
       setCurrentCardIndex(0);
     }
-  }, [gameType, vocabulary]);
+  }, [gameType, currentSourceVocab]);
 
   const loadQuizQuestion = (index: number) => {
-    if (vocabulary.length === 0) return;
-    const currentQ = vocabulary[index];
+    if (currentSourceVocab.length === 0) return;
+    const currentQ = currentSourceVocab[index];
     
     // Generate 3 wrong options
-    const others = vocabulary
+    const others = currentSourceVocab
       .filter(v => v.id !== currentQ.id)
       .sort(() => Math.random() - 0.5)
       .slice(0, 3);
@@ -1902,6 +3203,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     setQuizOptions(options);
     setQuizSelectedAnswer(null);
     setQuizIsCorrect(null);
+    setQuizShowHint(false);
   };
 
   const handleQuizAnswer = (option: any) => {
@@ -1948,23 +3250,83 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
     return (match && match[2].length === 11) ? match[2] : null;
   };
 
+  if (isPlayingSlideshow) {
+    return (
+      <div className="fixed inset-0 bg-neutral-950 z-[1000] flex flex-col overflow-hidden animate-[fadeIn_0.2s_ease-out]">
+        <div className="bg-neutral-900 border-b border-neutral-800 px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            <button 
+              onClick={() => { setIsPlayingSlideshow(false); setSelectedTestId(null); }}
+              className="p-2 text-neutral-400 hover:text-white bg-white/5 hover:bg-white/10 rounded-xl transition-all cursor-pointer"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div>
+              <h1 className="text-white font-black text-sm md:text-base uppercase tracking-tight leading-none">
+                {tests.find(t => t.id === selectedTestId)?.title || "Konu Slaytı & AI Sanatı"}
+              </h1>
+              <p className="text-[10px] text-neutral-500 font-bold uppercase tracking-wider mt-1.5">
+                Sırça Akademi • İnteraktif Konu Materyali
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => { setIsPlayingSlideshow(false); setSelectedTestId(null); }}
+            className="px-4 py-2 bg-white/5 hover:bg-[#cc0000] text-neutral-400 hover:text-white rounded-xl transition-all font-black text-xs uppercase tracking-widest cursor-pointer"
+          >
+            Kapat
+          </button>
+        </div>
+        <div className="flex-1 bg-neutral-950 p-4 md:p-6 overflow-y-auto flex flex-col justify-start">
+          <div className="max-w-4xl mx-auto w-full h-full flex flex-col">
+            <LessonSlideshow 
+              courseId={course.id}
+              lessonId={currentLesson.id}
+              lessonTitle={currentLesson.title}
+              lessonContent={currentLesson.content || ""}
+              isAdmin={isAdmin}
+              onClose={() => { setIsPlayingSlideshow(false); setSelectedTestId(null); }}
+              testId={selectedTestId || undefined}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (isPlayingTest) {
+    const activeTest = tests.find(t => t.id === selectedTestId);
     return (
       <TestPlayer 
         questions={testQuestions} 
         onClose={() => { setIsPlayingTest(false); setSelectedTestId(null); }} 
         courseTitle={course.title}
         lessonTitle={currentLesson.title}
-        testTitle={selectedTestId === 'all' ? 'Tüm Sorular' : (selectedTestId === 'orphaned' ? 'Genel Test' : tests.find(t => t.id === selectedTestId)?.title)}
+        testTitle={selectedTestId === 'all' ? 'Tüm Sorular' : (selectedTestId === 'orphaned' ? 'Genel Test' : activeTest?.title)}
         courseId={course.id}
         lessonId={currentLesson.id}
         testId={selectedTestId || undefined}
         userProfile={userProfile}
+        isBranchExam={!!activeTest?.isBranchExam}
         onQuestionAdded={(newQ: Question) => {
           setQuestions(prev => {
             const newQuestions = [...prev, newQ];
             newQuestions.sort((a, b) => (a.order || 0) - (b.order || 0));
-            localStorage.setItem(`cache_questions_${currentLesson.id}`, JSON.stringify(newQuestions));
+            try { localStorage.setItem(`cache_questions_${currentLesson.id}`, JSON.stringify(newQuestions)); } catch (e) { console.warn('Cache quota exceeded'); }
+            return newQuestions;
+          });
+        }}
+        onQuestionUpdated={(updatedQ: Question) => {
+          setQuestions(prev => {
+            const newQuestions = prev.map(q => q.id === updatedQ.id ? updatedQ : q);
+            try { localStorage.setItem(`cache_questions_${currentLesson.id}`, JSON.stringify(newQuestions)); } catch (e) { console.warn('Cache quota exceeded'); }
+            return newQuestions;
+          });
+        }}
+        onQuestionDeleted={(deletedQuestionId: string) => {
+          setQuestions(prev => {
+            const newQuestions = prev.filter(q => q.id !== deletedQuestionId);
+            try { localStorage.setItem(`cache_questions_${currentLesson.id}`, JSON.stringify(newQuestions)); } catch (e) { console.warn('Cache quota exceeded'); }
             return newQuestions;
           });
         }}
@@ -2144,6 +3506,43 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                             {videoId ? 'Video Analizi Yap' : 'AI Üretim Başlat'}
                           </button>
                         </div>
+                        
+                        <div className="mt-4 flex flex-wrap items-center gap-4 border-t pt-4 border-neutral-100">
+                           <label className="flex items-center space-x-2 cursor-pointer group relative">
+                             <span className="text-[10px] md:text-sm font-bold text-neutral-500 group-hover:text-neutral-800 transition-colors flex items-center">
+                               Profesyonel OCR (Zorlu/Resimli PDF)
+                               <div className="ml-1 relative group/tooltip">
+                                 <HelpCircle className="w-3.5 h-3.5 text-blue-500" />
+                                 <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-64 p-3 bg-neutral-900 text-white text-[10px] rounded-lg opacity-0 invisible group-hover/tooltip:opacity-100 group-hover/tooltip:visible transition-all z-10 pointer-events-none shadow-xl border border-white/10 leading-relaxed font-normal">
+                                   <div className="font-bold text-amber-500 mb-1">DİKKAT: Nasıl Okutmalıyım?</div>
+                                   <span className="text-emerald-400 font-bold">Kapalıyken:</span> Normal Word veya Metin PDF belgelerini yüklediğinizde ücretsiz ve anında okunur.<br/><br/>
+                                   <span className="text-red-400 font-bold">Açıkken:</span> Görüntü tabanlı veya kilitli PDF dosyaları için Yapay Zekanın Profesyonel Optik Tanıma (OCR) motoru devreye girer. Maliyetlidir ancak çok başarılıdır. Matematik soru resimleri veya kitap taramaları için mutlaka açın.
+                                 </div>
+                               </div>
+                             </span>
+                             <div className={`w-10 h-5 rounded-full transition-colors relative shadow-inner ${useVisionAI ? 'bg-blue-600' : 'bg-neutral-200'}`}>
+                               <input 
+                                 type="checkbox" 
+                                 className="hidden" 
+                                 checked={useVisionAI}
+                                 onChange={() => setUseVisionAI(!useVisionAI)}
+                               />
+                               <div className={`absolute top-1 left-1 w-3 h-3 bg-white rounded-full transition-transform ${useVisionAI ? 'translate-x-5' : ''} shadow-sm`} />
+                             </div>
+                           </label>
+                           <label className="flex items-center space-x-2 cursor-pointer group">
+                             <span className="text-[10px] md:text-xs font-bold text-neutral-400 group-hover:text-neutral-600 transition-colors">Tablet Upload (Büyük)</span>
+                             <div className={`w-10 h-5 rounded-full transition-colors relative ${isTabletMode ? 'bg-amber-600' : 'bg-neutral-200'}`}>
+                               <input 
+                                 type="checkbox" 
+                                 className="hidden" 
+                                 checked={isTabletMode}
+                                 onChange={() => setIsTabletMode(!isTabletMode)}
+                               />
+                               <div className={`absolute top-1 left-1 w-3 h-3 bg-white rounded-full transition-transform ${isTabletMode ? 'translate-x-5' : ''} shadow-sm`} />
+                             </div>
+                           </label>
+                        </div>
                       </>
                     )}
                   </div>
@@ -2185,42 +3584,87 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                     className="mt-8 space-y-6 bg-white/50 p-6 rounded-3xl border border-white/50"
                   >
                     <div className="space-y-4">
+                      {aiPartialResults && (
+                        <div className="bg-amber-50 border-2 border-amber-200/60 p-5 rounded-2xl space-y-3 shadow-sm">
+                          <div className="flex items-start space-x-3">
+                            <Bot className="w-5 h-5 text-amber-600 animate-pulse mt-0.5" />
+                            <div className="space-y-1">
+                              <h4 className="text-xs font-black text-amber-900 uppercase tracking-tight">Yarım Kalan Soru / Materyal Üretimi Tespit Edildi!</h4>
+                              <p className="text-[11px] font-bold text-amber-800 leading-relaxed">
+                                Daha önce kota sınırlarına takıldığı için yarıda kalan <strong>{aiPartialResults.items.length} soruluk/materyallik</strong> bir çalışmanız mevcut. 
+                                Aşağıdan daha hızlı veya farklı bir AI Modeli (örneğin <strong>Gemini 3.1 Flash</strong>) seçerek bu çalışmayı kaldığı yerden devam ettirebilir veya sıfırdan yeni bir üretim başlatabilirsiniz.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleGenerateAiQuestions(undefined, undefined, aiPartialResults);
+                              }}
+                              className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all"
+                            >
+                              Kaldığı Yerden Devam Et ({aiPartialResults.items.length} Soru Kaydedildi)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAiPartialResults(null);
+                              }}
+                              className="border border-amber-300 text-amber-700 hover:bg-amber-100 px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all"
+                            >
+                              Çalışmayı Temizle & Yeni Başlat
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Generation Type Selection */}
                       <div className="space-y-2">
                         <label className="text-[10px] font-black text-indigo-900 uppercase tracking-widest flex items-center">
                           <Layers className="w-3 h-3 mr-1.5" /> Üretim Türü
                         </label>
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                           {[
                             { id: 'test', name: 'Test/Soru', icon: HelpCircle },
+                            { id: 'summary', name: 'Konu Özeti', icon: BookOpen },
                             { id: 'flash', name: 'Flashcard', icon: Layers },
                             { id: 'mnemonic', name: 'Şifreli Öğrenme', icon: Cpu }
                           ].map(t => (
                             <button
                               key={t.id}
-                              onClick={() => setAiConfig(prev => ({
-                                ...prev, 
-                                genTypes: prev.genTypes.includes(t.id as any) 
-                                  ? prev.genTypes.filter(g => g !== t.id)
-                                  : [...prev.genTypes, t.id as any]
-                              }))}
-                              className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${
+                              type="button"
+                              onClick={() => {
+                                setAiConfig(prev => ({
+                                  ...prev, 
+                                  genTypes: prev.genTypes.includes(t.id as any) 
+                                    ? prev.genTypes.filter(g => g !== t.id)
+                                    : [...prev.genTypes, t.id as any]
+                                }));
+                              }}
+                              className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all min-h-[70px] ${
                                 aiConfig.genTypes.includes(t.id as any)
                                   ? 'border-indigo-600 bg-indigo-50 text-indigo-700 shadow-md transform scale-105' 
                                   : 'border-indigo-100 bg-white text-indigo-400 hover:border-indigo-200'
                               }`}
                             >
-                              <t.icon className={`w-5 h-5 mb-1 ${aiConfig.genTypes.includes(t.id as any) ? 'animate-pulse' : ''}`} />
-                              <span className="text-[9px] font-black uppercase tracking-tighter">{t.name}</span>
+                              <t.icon className={`w-5 h-5 mb-1 ${aiConfig.genTypes.includes(t.id as any) ? 'animate-pulse text-indigo-600' : ''}`} />
+                              <span className="text-[9px] font-black uppercase tracking-tighter text-center">{t.name}</span>
                             </button>
                           ))}
                         </div>
                       </div>
 
-                      {aiConfig.genTypes.includes('test') && (
+                      {(aiConfig.genTypes.includes('test') || aiConfig.genTypes.includes('summary') || aiConfig.genTypes.includes('pdf') || aiConfig.genTypes.includes('pptx') || aiConfig.genTypes.includes('visual')) && (
                         <div className="space-y-2">
                           <label className="text-[10px] font-black text-indigo-900 uppercase tracking-widest flex items-center">
-                            <Edit3 className="w-3 h-3 mr-1.5" /> Test Başlığı (Opsiyonel)
+                            <Edit3 className="w-3 h-3 mr-1.5" /> {
+                              (aiConfig.genTypes.includes('pdf') || aiConfig.genTypes.includes('pptx') || aiConfig.genTypes.includes('visual')) 
+                                ? 'Belge / Slayt / Görsel veya Üretim Grubu Başlığı (Opsiyonel)' 
+                                : (aiConfig.genTypes.includes('summary'))
+                                  ? 'Konu Anlatım / Test Başlığı (Opsiyonel)'
+                                  : 'Test Başlığı (Opsiyonel)'
+                            }
                           </label>
                           <input 
                             type="text"
@@ -2235,22 +3679,22 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
                       <div className="space-y-2">
                         <label className="text-[10px] font-black text-indigo-900 uppercase tracking-widest flex items-center">
-                          <HelpCircle className="w-3 h-3 mr-1.5" /> Soru/Kart Sayısı
+                          <HelpCircle className="w-3 h-3 mr-1.5" /> Soru/Kart veya Slayt Sayısı
                         </label>
                         <select 
                           value={aiConfig.count}
                           onChange={(e) => setAiConfig({...aiConfig, count: parseInt(e.target.value)})}
                           className="w-full bg-white border border-indigo-100 p-3 rounded-xl font-bold text-sm focus:ring-2 ring-indigo-500 outline-none shadow-sm"
                         >
-                          {[5, 10, 15, 20, 30].map(v => <option key={v} value={v}>{v} Adet</option>)}
+                          {[1, 2, 3, 4, 5, 10, 15, 20, 30, 50, 100, 150].map(v => <option key={v} value={v}>{v} Adet</option>)}
                         </select>
                       </div>
 
-                      {aiConfig.genTypes.includes('test') && (
+                      {(aiConfig.genTypes.includes('test') || aiConfig.genTypes.includes('pdf') || aiConfig.genTypes.includes('pptx') || aiConfig.genTypes.includes('visual')) && (
                         <>
                           <div className="space-y-2">
                             <label className="text-[10px] font-black text-indigo-900 uppercase tracking-widest flex items-center">
-                              <ShieldCheck className="w-3 h-3 mr-1.5" /> Sınav Formatı
+                              <ShieldCheck className="w-3 h-3 mr-1.5" /> Sınav / Hedef Formatı
                             </label>
                             <select 
                               value={aiConfig.examType}
@@ -2263,7 +3707,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
 
                           <div className="space-y-2">
                             <label className="text-[10px] font-black text-indigo-900 uppercase tracking-widest flex items-center">
-                              <Palette className="w-3 h-3 mr-1.5" /> Soru Tarzı
+                              <Palette className="w-3 h-3 mr-1.5" /> Anlatım & Soru Tarzı
                             </label>
                             <select 
                               value={aiConfig.style}
@@ -2282,11 +3726,32 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                         </label>
                         <select 
                           value={aiConfig.modelId}
-                          onChange={(e) => setAiConfig({...aiConfig, modelId: e.target.value})}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setAiConfig(prev => ({
+                              ...prev,
+                              modelId: val,
+                              genTypes: val === 'gemini-3.1-flash-image' ? ['visual'] : prev.genTypes
+                            }));
+                          }}
                           className="w-full bg-white border border-indigo-100 p-3 rounded-xl font-bold text-sm focus:ring-2 ring-indigo-500 outline-none shadow-sm"
                         >
                           {UPLOADER_MODELS.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
                         </select>
+                      </div>
+
+                      {/* Custom Directives / Commands */}
+                      <div className="col-span-full space-y-2">
+                        <label className="text-[10px] font-black text-indigo-900 uppercase tracking-widest flex items-center justify-between">
+                          <span className="flex items-center"><Bot className="w-3 h-3 mr-1.5" /> Üretim Talimatları / Özel Komutlar</span>
+                          <span className="text-[8px] text-indigo-500 font-bold tracking-tight">İçeriğin kalitesini artırın ve özelleştirin</span>
+                        </label>
+                        <textarea
+                          value={aiConfig.customInstructions || ''}
+                          onChange={(e) => setAiConfig({...aiConfig, customInstructions: e.target.value})}
+                          placeholder="Örn: 'Romen rakamlı öncülleri kalınlaştır (<b> etiketiyle)', 'Önemli kısımları vurgula', 'Açıklamalarda hangi tarz sorular çıkabileceğine ve püf noktalara odaklan', 'Dili basitleştir'..."
+                          className="w-full h-16 bg-white border border-indigo-100 p-3 rounded-xl font-semibold text-xs focus:ring-2 ring-indigo-500 outline-none shadow-sm resize-none placeholder:text-indigo-300"
+                        />
                       </div>
                     </div>
                   </div>
@@ -2370,8 +3835,40 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
               </motion.div>
             )}
 
-            <div className="prose prose-neutral prose-lg max-w-none prose-headings:font-black prose-headings:tracking-tighter prose-p:leading-relaxed prose-p:text-neutral-600 prose-strong:text-neutral-900 text-justify hyphens-auto" style={{ textAlignLast: 'left' }}>
-              <ReactMarkdown components={safeMarkdownComponents} rehypePlugins={[rehypeRaw]}>{currentLesson.content || (subLessons.length > 0 ? '' : 'Bu konu için henüz içerik eklenmemiş.')}</ReactMarkdown>
+            <div className="relative">
+              <div 
+                className={`prose prose-neutral prose-lg max-w-none prose-headings:font-black prose-headings:tracking-tighter prose-p:leading-relaxed prose-p:text-neutral-600 prose-strong:text-neutral-900 text-justify hyphens-auto transition-all duration-300 ${
+                  isContentCollapsed ? 'line-clamp-2 overflow-hidden max-h-[3.8rem]' : ''
+                }`} 
+                style={{ textAlignLast: 'left' }}
+              >
+                <ReactMarkdown components={safeMarkdownComponents} rehypePlugins={[rehypeRaw]}>{currentLesson.content || (subLessons.length > 0 ? '' : 'Bu konu için henüz içerik eklenmemiş.')}</ReactMarkdown>
+              </div>
+
+              {isContentCollapsed && currentLesson.content && currentLesson.content.length > 100 && (
+                <div className="absolute bottom-0 left-0 right-0 h-8 bg-gradient-to-t from-white to-transparent pointer-events-none" />
+              )}
+
+              {currentLesson.content && currentLesson.content.length > 150 && (
+                <div className="mt-2.5 flex justify-start">
+                  <button
+                    onClick={() => setIsContentCollapsed(!isContentCollapsed)}
+                    className="text-xs font-black uppercase tracking-widest text-blue-600 hover:text-blue-700 flex items-center gap-1 bg-blue-50/50 px-3.5 py-1.5 rounded-xl hover:bg-blue-50 transition-all active:scale-95 border border-blue-100/50"
+                  >
+                    {isContentCollapsed ? (
+                      <>
+                        <span>Devamını Gör</span>
+                        <ChevronDown className="w-3.5 h-3.5 animate-bounce" />
+                      </>
+                    ) : (
+                      <>
+                        <span>Daha Az Gör</span>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
 
             {subLessons.length > 0 && (
@@ -2517,108 +4014,194 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                   </button>
                 )}
 
-                {systemTests.map((test) => (
-                  <div key={test.id} className="relative group">
+                {systemTests.map((test) => {
+                  const isSlideshow = (test as any).isSlideshow;
+                  return (
+                    <div key={test.id} className="relative group">
+                      <div 
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          setSelectedTestId(test.id);
+                          if (isSlideshow) {
+                            setIsPlayingSlideshow(true);
+                          } else {
+                            setIsPlayingTest(true);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedTestId(test.id);
+                            if (isSlideshow) {
+                              setIsPlayingSlideshow(true);
+                            } else {
+                              setIsPlayingTest(true);
+                            }
+                          }
+                        }}
+                        className={`w-full cursor-pointer flex items-center justify-between bg-white/5 ${isSlideshow ? 'hover:bg-indigo-600 hover:border-indigo-500' : (test.isBranchExam ? 'hover:bg-purple-600 hover:border-purple-500' : 'hover:bg-blue-600 hover:border-blue-500')} text-white p-5 rounded-2xl font-black text-sm uppercase tracking-widest transition-all group border border-white/10 active:scale-95`}
+                      >
+                        <div className="flex items-center space-x-4">
+                          <div className="p-2 bg-white/5 rounded-xl group-hover:bg-white/20 transition-all">
+                            {isSlideshow ? (
+                              <Layers className="w-4 h-4 text-indigo-400 group-hover:text-white group-hover:scale-110 transition-transform" />
+                            ) : (
+                              <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
+                            )}
+                          </div>
+                          <div className="text-left">
+                            {renamingTestId === test.id ? (
+                              <div className="flex items-center space-x-2" onClick={(e) => e.stopPropagation()}>
+                                <input 
+                                  autoFocus
+                                  value={newTestTitle}
+                                  onChange={(e) => setNewTestTitle(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') handleRenameTest(test.id);
+                                    if (e.key === 'Escape') setRenamingTestId(null);
+                                  }}
+                                  className="bg-white/10 border border-white/20 rounded-md px-2 py-1 text-xs text-white focus:outline-none"
+                                />
+                              </div>
+                            ) : (
+                              <>
+                                <span className="block text-xs uppercase">{test.title}</span>
+                                <span className="text-[8px] opacity-40 font-bold uppercase tracking-widest">
+                                  {isSlideshow ? 'SLAYT SUNUMU & INTERAKTIF NOT' : (test.isBranchExam ? '🔥 KİŞİSEL BRANŞ DENEMESİ (YANLIŞLAR)' : 'Etkileşimli Sınav')}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center space-x-4">
+                          <div className="text-right">
+                            <span className="text-[10px] opacity-50 font-black uppercase">
+                              {isSlideshow 
+                                ? `${(test as any).slides?.length || 0} SLAYT / GÖRSEL` 
+                                : (test.isBranchExam ? `${test.questions?.length || 0} Soru` : `${questions.filter(q => q.testId === test.id).length} Soru`)
+                              }
+                            </span>
+                          </div>
+                          
+                          {(isAdmin || test.createdBy === userProfile?.uid) && (
+                            <div className="flex items-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+                              {renamingTestId === test.id ? (
+                                <>
+                                  <button 
+                                    onClick={() => handleRenameTest(test.id)}
+                                    className="p-1.5 hover:bg-emerald-500 rounded-lg transition-colors"
+                                  >
+                                    <CheckCircle className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button 
+                                    onClick={() => setRenamingTestId(null)}
+                                    className="p-1.5 hover:bg-red-500 rounded-lg transition-colors"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button 
+                                    onClick={() => {
+                                      setRenamingTestId(test.id);
+                                      setNewTestTitle(test.title);
+                                    }}
+                                    className="p-1.5 hover:bg-amber-500 rounded-lg transition-colors"
+                                    title="Yeniden Adlandır"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button 
+                                    onClick={() => handleDeleteTest(test.id, test.title)}
+                                    className="p-1.5 hover:bg-red-600 rounded-lg transition-colors"
+                                    title="Testi Sil"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              
+              {systemTests.length === 0 && questions.filter(q => !q.testId).length === 0 && personalFlashcards.length === 0 && personalMnemonics.length === 0 && (
+                <div className="mt-6 flex flex-col items-center justify-center space-y-2 text-neutral-600 font-black text-[10px] uppercase tracking-widest text-center">
+                  <div className="flex items-center space-x-2">
+                    <XCircle className="w-3 h-3" />
+                    <span>Şu an aktif içerik bulunmuyor</span>
+                  </div>
+                </div>
+              )}
+
+              {personalFlashcards.length > 0 && (
+                  <div className="relative group">
                     <div 
                       role="button"
                       tabIndex={0}
                       onClick={() => {
-                        setSelectedTestId(test.id);
-                        setIsPlayingTest(true);
+                        setWorkshopDefaultTab('cards');
+                        setWorkshopCards(personalFlashcards.map(f => ({ 
+                          id: f.id, 
+                          title: f.word || f.front || '(Soru Kartı)', 
+                          front: f.front || f.word || (f as any).question || (f as any).Soru || (f as any).title || '', 
+                          back: f.back || f.answer || (f as any).explanation || (f as any).description || (f as any).Cevap || '', 
+                          type: 'flashcard' 
+                        })));
+                        setShowSelfImprovementWorkshop(true);
                       }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedTestId(test.id);
-                          setIsPlayingTest(true);
-                        }
-                      }}
-                      className="w-full cursor-pointer flex items-center justify-between bg-white/5 hover:bg-blue-600 text-white p-5 rounded-2xl font-black text-sm uppercase tracking-widest transition-all group border border-white/10 hover:border-blue-500 active:scale-95"
+                      className="w-full cursor-pointer flex items-center justify-between bg-white/5 hover:bg-emerald-600 text-white p-5 rounded-2xl font-black text-sm uppercase tracking-widest transition-all group border border-white/10 hover:border-emerald-500 active:scale-95"
                     >
                       <div className="flex items-center space-x-4">
                         <div className="p-2 bg-white/5 rounded-xl group-hover:bg-white/20 transition-all">
-                          <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
+                          <Layers className="w-4 h-4 text-emerald-400 group-hover:text-white group-hover:scale-110 transition-transform" />
                         </div>
                         <div className="text-left">
-                          {renamingTestId === test.id ? (
-                            <div className="flex items-center space-x-2" onClick={(e) => e.stopPropagation()}>
-                              <input 
-                                autoFocus
-                                value={newTestTitle}
-                                onChange={(e) => setNewTestTitle(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleRenameTest(test.id);
-                                  if (e.key === 'Escape') setRenamingTestId(null);
-                                }}
-                                className="bg-white/10 border border-white/20 rounded-md px-2 py-1 text-xs text-white focus:outline-none"
-                              />
-                            </div>
-                          ) : (
-                            <>
-                              <span className="block text-xs uppercase">{test.title}</span>
-                              <span className="text-[8px] opacity-40 font-bold uppercase tracking-widest">Etkileşimli Sınav</span>
-                            </>
-                          )}
+                          <span className="block text-xs uppercase">Sana Özel Flashkartlar</span>
+                          <span className="text-[8px] opacity-40 font-bold uppercase tracking-widest">Atölye (Yapay Zeka)</span>
                         </div>
                       </div>
-                      <div className="flex items-center space-x-4">
-                        <div className="text-right">
-                          <span className="text-[10px] opacity-50 font-black uppercase">{questions.filter(q => q.testId === test.id).length} Soru</span>
-                        </div>
-                        
-                        {isAdmin && (
-                          <div className="flex items-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
-                            {renamingTestId === test.id ? (
-                              <>
-                                <button 
-                                  onClick={() => handleRenameTest(test.id)}
-                                  className="p-1.5 hover:bg-emerald-500 rounded-lg transition-colors"
-                                >
-                                  <CheckCircle className="w-3.5 h-3.5" />
-                                </button>
-                                <button 
-                                  onClick={() => setRenamingTestId(null)}
-                                  className="p-1.5 hover:bg-red-500 rounded-lg transition-colors"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <button 
-                                  onClick={() => {
-                                    setRenamingTestId(test.id);
-                                    setNewTestTitle(test.title);
-                                  }}
-                                  className="p-1.5 hover:bg-amber-500 rounded-lg transition-colors"
-                                  title="Yeniden Adlandır"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </button>
-                                <button 
-                                  onClick={() => handleDeleteTest(test.id, test.title)}
-                                  className="p-1.5 hover:bg-red-600 rounded-lg transition-colors"
-                                  title="Testi Sil"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                      <span className="text-[10px] opacity-50 font-black uppercase text-right">{personalFlashcards.length} KART</span>
                     </div>
                   </div>
-                ))}
-              </div>
-              
-              {systemTests.length === 0 && questions.filter(q => !q.testId).length === 0 && (
-                <div className="mt-6 flex flex-col items-center justify-center space-y-2 text-neutral-600 font-black text-[10px] uppercase tracking-widest text-center">
-                  <div className="flex items-center space-x-2">
-                    <XCircle className="w-3 h-3" />
-                    <span>Şu an aktif test bulunmuyor</span>
+              )}
+
+              {personalMnemonics.length > 0 && (
+                  <div className="relative group">
+                    <div 
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        setWorkshopDefaultTab('cards');
+                        setWorkshopCards(personalMnemonics.map(m => ({ 
+                          id: m.id, 
+                          title: m.title || m.term || 'Hafıza Şifresi', 
+                          front: m.code || m.term || m.front || m.title || '', 
+                          back: m.description || m.mnemonics || m.back || m.content || '', 
+                          type: 'encrypted' 
+                        })));
+                        setShowSelfImprovementWorkshop(true);
+                      }}
+                      className="w-full cursor-pointer flex items-center justify-between bg-white/5 hover:bg-amber-600 text-white p-5 rounded-2xl font-black text-sm uppercase tracking-widest transition-all group border border-white/10 hover:border-amber-500 active:scale-95"
+                    >
+                      <div className="flex items-center space-x-4">
+                        <div className="p-2 bg-white/5 rounded-xl group-hover:bg-white/20 transition-all">
+                          <BrainCircuit className="w-4 h-4 text-amber-400 group-hover:text-white group-hover:scale-110 transition-transform" />
+                        </div>
+                        <div className="text-left">
+                          <span className="block text-xs uppercase">Sana Özel Zihin Kartları</span>
+                          <span className="text-[8px] opacity-40 font-bold uppercase tracking-widest">Şifreli Öğrenme (Yapay Zeka)</span>
+                        </div>
+                      </div>
+                      <span className="text-[10px] opacity-50 font-black uppercase text-right">{personalMnemonics.length} KART</span>
+                    </div>
                   </div>
-                </div>
               )}
 
               {/* Kendini Kendin Geliştir Atölyesi Reference (Simplified) */}
@@ -2720,23 +4303,47 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
               </div>
             </div>
 
-            <div className="mb-10 w-full">
-              <div className="flex items-center justify-between p-8 bg-neutral-900 rounded-[3rem] border border-white/5 space-x-6">
-                <div className="flex items-center space-x-6">
-                  <div className="w-16 h-16 bg-neutral-800 rounded-3xl flex items-center justify-center border border-neutral-700">
+            <div className="mb-10 w-full text-left">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between p-6 sm:p-8 bg-neutral-900 rounded-[2.5rem] md:rounded-[3rem] border border-white/5 gap-6">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 sm:gap-6">
+                  <div className="w-16 h-16 bg-neutral-800 rounded-3xl flex items-center justify-center border border-neutral-700 shrink-0">
                       <Sparkles className="w-8 h-8 text-indigo-400" />
                   </div>
-                  <div>
-                      <h2 className="text-2xl font-black tracking-tighter uppercase text-white">Kendini Kendin Geliştir Atölyesi</h2>
-                      <p className="text-neutral-400 text-xs font-bold uppercase tracking-widest">Sana Özel Kart Sistemleri ve Kaynaksız AI Test Üretimi</p>
+                  <div className="flex-1 min-w-0">
+                      <h2 className="text-xl sm:text-2xl font-black tracking-tighter uppercase text-white leading-tight">Kendini Kendin Geliştir Atölyesi</h2>
+                      <p className="text-neutral-400 text-xs font-bold uppercase tracking-widest mt-1">Sana Özel Kart Sistemleri ve Kaynaksız AI Test Üretimi</p>
                   </div>
                 </div>
-                <button 
-                  onClick={() => setShowQuickGenerate(!showQuickGenerate)}
-                  className={`px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 border ${showQuickGenerate ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-white/5 text-white/90 border-white/10 hover:bg-white/10'}`}
-                >
-                  {showQuickGenerate ? 'Üretimi İptal Et' : 'AI İle Hızlı Soru Üret'}
-                </button>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0 w-full lg:w-auto">
+                  <button 
+                    onClick={() => {
+                      setWorkshopDefaultTab('chat');
+                      setShowSelfImprovementWorkshop(true);
+                    }}
+                    className="w-full lg:w-auto px-6 py-4 lg:py-3 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 border border-violet-500/30 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 animate-pulse shrink-0 text-amber-300" />
+                    💬 Sırça AI & Soru Üret
+                  </button>
+
+                  <button 
+                    onClick={() => {
+                      setWorkshopDefaultTab('podcast');
+                      setShowSelfImprovementWorkshop(true);
+                    }}
+                    className="w-full lg:w-auto px-6 py-4 lg:py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 border border-indigo-500/30 cursor-pointer"
+                  >
+                    <Headphones className="w-4 h-4 animate-pulse shrink-0" />
+                    🎙️ AI Podcast & Sesli Not Atölyesi
+                  </button>
+
+                  <button 
+                    onClick={() => setShowQuickGenerate(!showQuickGenerate)}
+                    className={`w-full lg:w-auto px-6 py-4 lg:py-3 rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 border cursor-pointer ${showQuickGenerate ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-white/5 text-white/90 border-white/10 hover:bg-white/10'}`}
+                  >
+                    {showQuickGenerate ? 'Üretimi İptal Et' : 'AI İle Hızlı Soru Üret'}
+                  </button>
+                </div>
               </div>
 
               <AnimatePresence>
@@ -2810,7 +4417,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                           <input 
                             type="range" 
                             min="1" 
-                            max="40" 
+                            max="150" 
                             value={quickGenQuestionCount}
                             onChange={(e) => setQuickGenQuestionCount(parseInt(e.target.value))}
                             disabled={isQuickGenerating}
@@ -2951,7 +4558,13 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                             </div>
                             <button 
                               onClick={() => {
-                                const wCards = group.items.map(c => ({ id: c.id, title: '(Soru Kartı)', front: c.front || (c as any).question || (c as any).Soru || (c as any).title || '', back: c.back || (c as any).explanation || (c as any).description || (c as any).Cevap || '', type: 'flashcard' as const }));
+                                const wCards = group.items.map(c => ({ 
+                                  id: c.id, 
+                                  title: c.word || c.front || '(Soru Kartı)', 
+                                  front: c.front || c.word || (c as any).question || (c as any).Soru || (c as any).title || '', 
+                                  back: c.back || c.answer || (c as any).explanation || (c as any).description || (c as any).Cevap || '', 
+                                  type: 'flashcard' as const 
+                                }));
                                 setWorkshopCards(wCards);
                                 setWorkshopStartIndex(0);
                                 setShowSelfImprovementWorkshop(true);
@@ -3023,7 +4636,13 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                             </div>
                             <button 
                               onClick={() => {
-                                const wCards = group.items.map(m => ({ id: m.id, title: m.title || 'Şifreli Kod', front: m.code || m.term || 'Anahtar', back: m.description || m.back || m.front || '', type: 'encrypted' as const }));
+                                const wCards = group.items.map(m => ({ 
+                                  id: m.id, 
+                                  title: m.title || m.term || 'Hafıza Şifresi', 
+                                  front: m.code || m.term || m.front || m.title || '', 
+                                  back: m.description || m.mnemonics || m.back || m.content || '', 
+                                  type: 'encrypted' as const 
+                                }));
                                 setWorkshopCards(wCards);
                                 setWorkshopStartIndex(0);
                                 setShowSelfImprovementWorkshop(true);
@@ -3040,6 +4659,49 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                   )}
                 </div>
               </div>
+
+              {/* Saved Podcasts */}
+              <div className="bg-white/[0.02] border border-white/5 rounded-[3rem] p-8 space-y-6">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-10 h-10 bg-purple-500/10 rounded-xl flex items-center justify-center border border-purple-500/20">
+                      <Headphones className="w-5 h-5 text-purple-400" />
+                    </div>
+                    <h4 className="text-[12px] font-black uppercase tracking-[0.2em] text-purple-100">Kayıtlı Podcastlerim</h4>
+                  </div>
+                  <span className="text-[10px] font-black bg-purple-500/20 text-purple-400 px-2 py-0.5 rounded-lg">{filteredPodcasts.length}</span>
+                </div>
+                <div className="space-y-4 max-h-[350px] overflow-y-auto no-scrollbar pr-2">
+                  {filteredPodcasts.length === 0 ? (
+                    <div className="bg-white/[0.01] rounded-3xl p-8 border border-dashed border-white/5 text-center flex flex-col items-center justify-center space-y-3">
+                      <div className="w-12 h-12 bg-white/5 rounded-full flex items-center justify-center">
+                        <XCircle className="w-6 h-6 text-neutral-700" />
+                      </div>
+                      <p className="text-[10px] font-bold text-neutral-600 uppercase tracking-widest">Podcast bulunamadı</p>
+                    </div>
+                  ) : (
+                    <div className="contents">
+                      <div className="space-y-4">
+                        {filteredPodcasts.map((podcast, idx) => (
+                          <div key={podcast.id || idx} className="bg-white/5 border border-white/10 rounded-2xl p-4 cursor-pointer hover:bg-white/10 transition-colors"
+                            onClick={() => {
+                              setActivePodcastToLoad(podcast);
+                              setWorkshopDefaultTab('podcast');
+                              setShowSelfImprovementWorkshop(true);
+                            }}
+                          >
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-[10px] font-black text-purple-400 uppercase tracking-wider">{podcast.speakerCount} Kişi (Podcast)</span>
+                            </div>
+                            <h5 className="text-[13px] font-bold text-white mb-2 leading-tight">{podcast.title || 'İsimsiz Podcast'}</h5>
+                            <span className="text-[9px] text-neutral-400 font-mono">{podcast.createdAt}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </motion.div>
@@ -3048,7 +4710,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         {/* Story Modal */}
       <AnimatePresence>
         {showStory && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-white overflow-hidden">
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-white overflow-hidden">
             <motion.div 
               initial={{ opacity: 0, scale: 1 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -3417,6 +5079,50 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                                       </div>
                                     )}
                                   </div>
+
+                                  {selectionIsGeneratingExample && (
+                                    <div className="mt-4 p-4 rounded-2xl bg-indigo-50/50 border border-indigo-100/50 text-center text-[10px] text-indigo-500 font-black tracking-widest uppercase animate-pulse flex items-center justify-center gap-1.5">
+                                      <Sparkles className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                                      <span>Akıllı Öğreti Notu Hazırlanıyor...</span>
+                                    </div>
+                                  )}
+
+                                  {selectionExample && !selectionIsGeneratingExample && (() => {
+                                    const parsed = parseExample(selectionExample);
+                                    return (
+                                      <div className="mt-4 p-4 rounded-2xl bg-indigo-50 border border-indigo-100 text-left space-y-2">
+                                        <div className="flex items-center gap-1.5 text-[9px] font-black text-indigo-600 uppercase tracking-widest">
+                                          <Sparkles className="w-3.5 h-3.5 animate-pulse" />
+                                          <span>AKILLI ÖĞRETİ SİSTEMİ ÖNİZLEME</span>
+                                        </div>
+                                        {parsed.en && (
+                                          <div className="flex items-start gap-2 justify-between">
+                                            <p className="text-xs text-neutral-800 italic font-bold flex-1">
+                                              "{parsed.en}"
+                                            </p>
+                                            <button
+                                              onClick={(e) => { e.stopPropagation(); playSpeech(parsed.en, 'en', true); }}
+                                              className="p-1.5 rounded-lg bg-white hover:bg-neutral-100 text-neutral-500 hover:text-indigo-600 border border-neutral-100/60 shadow-sm flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                                              title="Cümleyi Seslendir"
+                                            >
+                                              <Volume2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        )}
+                                        {parsed.tr && (
+                                          <p className="text-xs text-indigo-800 font-semibold mt-1">
+                                            Türkçe Çeviri: {parsed.tr}
+                                          </p>
+                                        )}
+                                        {parsed.note && (
+                                          <div className="p-2.5 rounded-xl bg-indigo-600/10 border border-indigo-600/20 text-[10px] text-indigo-700 font-bold leading-relaxed flex items-start gap-1.5">
+                                            <span className="shrink-0">💡</span>
+                                            <span>{parsed.note}</span>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
 
                                 <div className="flex flex-col gap-5 pt-4 shrink-0 pb-6">
@@ -3462,13 +5168,101 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
       {/* Games Modal */}
       <AnimatePresence>
         {showSelfImprovementWorkshop && <SelfImprovementWorkshop 
+          uid={userProfile?.uid}
+          isAdmin={isAdmin}
           onClose={() => {
             setShowSelfImprovementWorkshop(false);
             setWorkshopCards(undefined);
             setWorkshopStartIndex(0);
+            setActivePodcastToLoad(null);
+            
+            // Reload local podcasts back to state when modal closes
+            try {
+              const savedPods = localStorage.getItem('sirca_saved_podcasts');
+              if (savedPods) {
+                 const parsed = JSON.parse(savedPods);
+                 setSavedPodcasts(parsed);
+              }
+            } catch(e) {}
           }} 
           initialCards={workshopCards} 
           startIndex={workshopStartIndex} 
+          defaultTab={workshopDefaultTab}
+          activePodcastToLoad={activePodcastToLoad}
+          lessonContext={{
+            id: activeLessonId,
+            courseId: activeCourseId,
+            title: currentLesson.title,
+            content: currentLesson.content || "",
+            vocabulary: (vocabulary || []).map(v => ({ word: v.word || '', meaning: v.translation || '' }))
+          }}
+          onCardsGenerated={async (newCards) => {
+            try {
+              const { doc, setDoc } = await import('firebase/firestore');
+              const flashcardsRef = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'flashcards');
+              const mnemonicsRef = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'mnemonics');
+              
+              const newFlashcards = [];
+              const newMnemonics = [];
+
+              for (const card of newCards) {
+                const isMnemonic = card.type === 'encrypted';
+                const targetRef = isMnemonic ? mnemonicsRef : flashcardsRef;
+                const docRef = doc(targetRef, card.id);
+                
+                let data: any = {
+                  id: card.id,
+                  createdAt: new Date().toISOString(),
+                  createdBy: auth.currentUser?.uid || userProfile?.uid || 'anonymous'
+                };
+
+                if (isMnemonic) {
+                  data = {
+                    ...data,
+                    title: card.title || 'Şifre',
+                    code: card.front,
+                    description: card.back
+                  };
+                  newMnemonics.push(data);
+                } else {
+                  data = {
+                    ...data,
+                    type: 'flashcard',
+                    word: card.front,
+                    answer: card.back
+                  };
+                  newFlashcards.push(data);
+                }
+
+                await setDoc(docRef, data);
+              }
+
+              if (newFlashcards.length > 0) {
+                setFlashcards(prev => {
+                  const updated = [...prev, ...newFlashcards];
+                  localStorage.setItem(`cache_flashcards_${currentLesson.id}`, JSON.stringify(updated));
+                  return updated;
+                });
+              }
+              
+              if (newMnemonics.length > 0) {
+                setMnemonics(prev => {
+                  const updated = [...prev, ...newMnemonics];
+                  localStorage.setItem(`cache_mnemonics_${currentLesson.id}`, JSON.stringify(updated));
+                  return updated;
+                });
+              }
+
+              // update local workshop cards state if we are currently viewing it
+              setWorkshopCards(prev => {
+                if (!prev) return prev;
+                return [...prev, ...newCards];
+              });
+              await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
+            } catch (err) {
+              console.error("Error saving newly generated cards to firebase:", err);
+            }
+          }}
           onDeleteCard={async (id) => {
             try {
               const { doc, deleteDoc } = await import('firebase/firestore');
@@ -3485,32 +5279,61 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                 localStorage.setItem(`cache_mnemonics_${currentLesson.id}`, JSON.stringify(mnemonics.filter(m => m.id !== id)));
               }
               setWorkshopCards(prev => prev?.filter(c => c.id !== id));
+              await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
             } catch (err) {
               const path = `courses/${course.id}/lessons/${currentLesson.id}/${workshopCards?.find(c => c.id === id)?.type === 'flashcard' ? 'flashcards' : 'mnemonics'}`;
               handleFirestoreError(err, OperationType.DELETE, path);
             }
           }}
-        />}
+          onTestGenerated={(testId) => {
+            fetchContent(true);
+            if (testId) {
+              setShowSelfImprovementWorkshop(false);
+              setWorkshopCards(undefined);
+              setWorkshopStartIndex(0);
+              setActivePodcastToLoad(null);
+              handleStartTest(testId);
+            }
+          }}
+        />
+      }
+      </AnimatePresence>
       
-      {showGames && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-neutral-100 overflow-hidden">
+      {/* Games Modal */}
+      <AnimatePresence>
+        {showGames && (
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-neutral-50 overflow-hidden">
             <motion.div 
               initial={{ opacity: 0, scale: 1 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 1 }}
               className="bg-white w-full h-full overflow-hidden flex flex-col"
             >
-              <div ref={containerRef} className="h-full overflow-y-auto relative no-scrollbar flex flex-col">
+              <div 
+                ref={containerRef} 
+                className={`h-full w-full max-w-full overflow-x-hidden overflow-y-auto relative no-scrollbar flex flex-col transition-colors duration-300 ${
+                  gameType !== null ? 'bg-neutral-50' : 'bg-white'
+                }`}
+              >
                 {/* Professional Header - Three Bar Layout (09.20 Standard) */}
                 <div className={`sticky top-0 z-50 transition-transform duration-300 ${!showHeader ? '-translate-y-full' : 'translate-y-0'}`}>
                   {/* Brand Bar (Dynamic Color) */}
                   <div 
                     className={`transition-all duration-300 ${theme.bg} text-white select-none px-4 flex items-center overflow-hidden ${
-                    isHeaderShrunk ? 'h-0 opacity-0' : 'py-3 md:py-4 h-16 md:h-24'
-                  }`}>
+                      (isHeaderShrunk || gameType !== null) ? 'h-0 opacity-0 py-0' : 'py-3 md:py-4 h-16 md:h-24'
+                    }`}
+                  >
                     {/* Back Button */}
                     <button 
-                      onClick={() => { setShowGames(false); setGameType(null); }}
+                      onClick={() => {
+                        if (workshopSource !== null) {
+                          setWorkshopSource(null);
+                          setGameType(null);
+                        } else {
+                          setShowGames(false);
+                          setGameType(null);
+                        }
+                      }}
                       className="bg-white/10 hover:bg-white/20 text-white p-1.5 md:p-2 rounded-xl transition-all flex items-center space-x-1 z-20"
                     >
                       <ArrowLeft className="w-4 h-4 md:w-5 md:h-5" />
@@ -3519,10 +5342,10 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
 
                     {/* Centered Brand Title */}
                     <div className="flex-1 flex flex-col items-center text-center px-1">
-                      <h1 className="text-[12px] md:text-[22px] font-black tracking-tighter leading-none uppercase">
+                      <h1 className="text-sm sm:text-base md:text-2xl font-black tracking-tight leading-none uppercase">
                          SIRÇA AKADEMİ
                       </h1>
-                      <p className="text-[10px] md:text-[16px] font-black tracking-tighter uppercase mt-1 opacity-90">
+                      <p className="text-[9px] sm:text-[10px] md:text-sm font-black tracking-wider uppercase mt-1 opacity-90">
                         KOMİSERİM PAEMİSYON
                       </p>
                     </div>
@@ -3609,8 +5432,8 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
 
                   {/* Navigation Bar (Title/Context) */}
                   <div 
-                    className={`transition-all duration-300 ${theme.bg} flex items-center px-4 relative ${
-                      isHeaderShrunk ? 'h-10 md:h-12' : 'h-12 md:h-16 shadow-lg'
+                    className={`transition-all duration-300 ${theme.bg} flex items-center px-4 relative overflow-hidden ${
+                      (isHeaderShrunk || gameType !== null) ? 'h-0 opacity-0 py-0' : 'h-12 md:h-16 shadow-lg'
                     }`}
                   >
                     <div className="flex-1 text-center">
@@ -3623,77 +5446,694 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                   </div>
 
                   {/* Secondary Info Band / Tabs */}
-                  <div className={`transition-all duration-300 ${isHeaderShrunk ? 'opacity-0 h-0 overflow-hidden pointer-events-none' : theme.subColor} border-b border-black/5 py-2 px-4 shadow-sm flex flex-col md:flex-row items-center gap-3 md:justify-between`}>
-                    <div className="flex overflow-x-auto no-scrollbar gap-2 w-full md:w-auto">
-                      {[
-                        { id: 'matching', label: 'Hızlı Oyun', icon: Gamepad2 },
-                        { id: 'quiz', label: 'Mini Test', icon: HelpCircle },
-                        { id: 'okey', label: 'Okey', icon: Maximize2 },
-                        { id: 'batak', label: 'Batak', icon: BookOpen },
-                        { id: 'flashcards', label: 'Kelime Listesi', icon: RefreshCw },
-                        { id: 'lego', label: 'Lego Dizme', icon: Sparkles }
-                      ].map(mode => (
-                        <button
-                          key={mode.id}
-                          onClick={() => {
-                            setGameType(mode.id as any);
-                            if (mode.id === 'matching') { setMatchingScore(0); setMatchingMatches([]); }
-                            if (mode.id === 'quiz') { setQuizScore(0); setQuizIndex(0); loadQuizQuestion(0); }
-                          }}
-                          className={`flex items-center space-x-2 px-6 py-2.5 rounded-full whitespace-nowrap font-black text-[11px] uppercase tracking-tighter transition-all active:scale-95 shadow-sm border ${
-                            gameType === mode.id 
-                              ? 'bg-[#cc0000] text-white border-[#cc0000] shadow-md' 
-                              : 'bg-white text-neutral-500 border-neutral-200 hover:border-neutral-900'
-                          }`}
-                        >
-                          <mode.icon className={`w-3.5 h-3.5 ${gameType === mode.id ? 'text-white' : 'text-neutral-400'}`} />
-                          <span>{mode.label}</span>
-                        </button>
-                      ))}
-                    </div>
+                  {workshopSource !== null && (
+                    <div className={`transition-all duration-300 ${isHeaderShrunk ? 'opacity-0 h-0 overflow-hidden pointer-events-none' : theme.subColor} border-b border-black/5 py-1.5 px-3 md:px-6 shadow-sm flex flex-col w-full max-w-full overflow-hidden gap-1.5`}>
+                      <div className="flex overflow-x-auto no-scrollbar gap-2 w-full items-center flex-nowrap shrink-0 py-1 snap-x scroll-smooth">
+                        <div className="flex bg-black/5 p-1 rounded-full border border-black/5 mr-1 shrink-0 snap-start">
+                          <button
+                            onClick={() => setWorkshopSource('admin')}
+                            className={`px-4 py-1.5 rounded-full font-black text-[10px] uppercase tracking-tighter transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                              workshopSource === 'admin' 
+                                ? 'bg-neutral-900 text-white shadow-md' 
+                                : 'text-neutral-500 hover:text-neutral-950'
+                            }`}
+                          >
+                            SIRÇA AKADEMİ ({vocabulary.filter(v => !v.isPersonal).length})
+                          </button>
+                          <button
+                            onClick={() => setWorkshopSource('personal')}
+                            className={`px-4 py-1.5 rounded-full font-black text-[10px] uppercase tracking-tighter transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                              workshopSource === 'personal' 
+                                ? 'bg-neutral-900 text-white shadow-md' 
+                                : 'text-neutral-500 hover:text-neutral-950'
+                            }`}
+                          >
+                            Bireysel ({vocabulary.filter(v => v.isPersonal).length})
+                          </button>
+                        </div>
 
-                    <div className="flex overflow-x-auto no-scrollbar gap-2 w-full md:w-auto md:border-l md:border-black/5 md:pl-4">
-                      {/* Category Filters */}
-                      {[...new Set(vocabulary.map(v => v.category).filter(Boolean))].map((cat: string) => (
-                        <button
-                          key={cat}
-                          onClick={() => setSelectedCategory(selectedCategory === cat ? null : cat)}
-                          className={`px-6 py-2.5 rounded-full whitespace-nowrap font-black text-[11px] uppercase tracking-tighter transition-all active:scale-95 border ${
-                            selectedCategory === cat 
-                              ? 'bg-blue-600 text-white border-blue-600 shadow-md' 
-                              : 'bg-white text-neutral-500 border-neutral-200 hover:border-neutral-900'
-                          }`}
-                        >
-                          {cat}
-                        </button>
-                      ))}
+                        {gameType !== null && (
+                          <button
+                            onClick={() => {
+                              setGameType(null);
+                            }}
+                            className="flex items-center space-x-1.5 px-4 py-2.5 rounded-full whitespace-nowrap font-black text-[11px] uppercase tracking-tighter bg-neutral-900 hover:bg-neutral-800 text-white border border-neutral-900 shadow-md transition-all active:scale-95 cursor-pointer mr-1 shrink-0 snap-start"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5 text-white" />
+                            <span>Geri</span>
+                          </button>
+                        )}
+                        {[
+                          { id: 'matching', label: 'Hızlı Oyun', icon: Gamepad2 },
+                          { id: 'quiz', label: 'Mini Test', icon: HelpCircle },
+                          { id: 'batak', label: 'Batak', icon: BookOpen },
+                          { id: 'flashcards', label: 'Kelime Listesi', icon: RefreshCw },
+                          { id: 'lego', label: 'Lego Dizme', icon: Sparkles }
+                        ].map(mode => (
+                          <button
+                            key={mode.id}
+                            onClick={() => {
+                              setGameType(mode.id as any);
+                              if (mode.id === 'matching') { setMatchingScore(0); setMatchingMatches([]); }
+                              if (mode.id === 'quiz') { setQuizScore(0); setQuizIndex(0); loadQuizQuestion(0); }
+                            }}
+                            className={`flex items-center space-x-2 px-6 py-2.5 rounded-full whitespace-nowrap font-black text-[11px] uppercase tracking-tighter transition-all active:scale-95 shadow-sm border shrink-0 snap-start ${
+                              gameType === mode.id 
+                                ? 'bg-[#cc0000] text-white border-[#cc0000] shadow-md' 
+                                : 'bg-white text-neutral-500 border-neutral-200 hover:border-neutral-900'
+                            }`}
+                          >
+                            <mode.icon className={`w-3.5 h-3.5 ${gameType === mode.id ? 'text-white' : 'text-neutral-400'}`} />
+                            <span>{mode.label}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Only render category filters bar if there are categories available inside current content */}
+                      {[...new Set(currentSourceVocab.map(v => v.category).filter(Boolean))].length > 0 && (
+                        <div className="flex overflow-x-auto no-scrollbar gap-2 w-full items-center flex-nowrap shrink-0 border-t border-black/5 pt-1.5 pb-0.5 snap-x scroll-smooth animate-[fadeIn_0.2s_ease-out]">
+                          {/* Category Filters */}
+                          {[...new Set(currentSourceVocab.map(v => v.category).filter(Boolean))].map((cat: string) => (
+                            <button
+                              key={cat}
+                              onClick={() => setSelectedCategory(selectedCategory === cat ? null : cat)}
+                              className={`px-5 py-2 rounded-full whitespace-nowrap font-black text-[10px] md:text-[11px] uppercase tracking-tighter transition-all active:scale-95 border shrink-0 snap-start ${
+                                selectedCategory === cat 
+                                  ? 'bg-blue-600 text-white border-blue-600 shadow-md' 
+                                  : 'bg-white text-neutral-500 border-neutral-200 hover:border-neutral-950'
+                              }`}
+                            >
+                              {GRAMMAR_SYMBOLS[cat] || `👤 ${cat}`}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  </div>
+                  )}
                 </div>
 
-                <div className="transition-all duration-300 max-w-4xl mx-auto py-8 px-4 md:px-0 flex-grow flex flex-col space-y-4">
+                <div className="transition-all duration-300 max-w-4xl mx-auto py-8 px-4 sm:px-6 md:px-8 flex-grow flex flex-col space-y-4 w-full">
                   <div className="h-full flex flex-col">
                     {/* Game Content Area */}
-                    {!gameType ? (
-                      <div className="flex flex-col items-center justify-center p-12 text-center space-y-6">
-                        <div className="w-20 h-20 bg-emerald-50 text-emerald-600 rounded-3xl flex items-center justify-center">
-                          <Brain className="w-10 h-10" />
-                        </div>
-                        <div>
-                          <h4 className="text-2xl font-black tracking-tighter uppercase mb-2">Atölyeye Hoş Geldin!</h4>
-                          <p className="text-neutral-500 font-bold uppercase tracking-widest text-xs leading-relaxed">
-                            Burası senin kelime atölyen. Yukarıdaki sekmelerden bir oyun modu seçip ardından üniteler arası geçiş yaparak çalışmaya başlayabilirsin.
+                    {workshopSource === null ? (
+                      <div className="flex flex-col items-center justify-center p-6 md:p-12 space-y-8 max-w-4xl mx-auto w-full">
+                        <div className="text-center space-y-3">
+                          <div className="w-20 h-20 bg-emerald-500/10 text-emerald-600 rounded-[2rem] flex items-center justify-center mx-auto shadow-inner">
+                            <Brain className="w-10 h-10" />
+                          </div>
+                          <h4 className="text-2xl md:text-3xl font-black tracking-tight text-neutral-800 uppercase">KELİME ATÖLYESİ SEÇİMİ</h4>
+                          <p className="text-neutral-500 font-bold uppercase tracking-widest text-[10px] md:text-xs">
+                            Lütfen çalışmak istediğiniz kelime havuzunu seçin
                           </p>
                         </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full mt-4">
+                          {/* YÖNETİCİ KELİME ATÖLYESİ */}
+                          <button
+                            onClick={() => {
+                              setWorkshopSource('admin');
+                            }}
+                            className="bg-white border-4 border-neutral-100 hover:border-emerald-500 p-8 rounded-[2.5em] text-left transition-all hover:shadow-xl hover:scale-[1.02] active:scale-95 group flex flex-col justify-between min-h-[220px] relative overflow-hidden cursor-pointer"
+                          >
+                            <div className="absolute top-0 right-0 w-32 h-32 bg-emerald-500/5 blur-3xl rounded-full -mr-16 -mt-16" />
+                            <div className="flex items-start justify-between w-full">
+                              <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center border-2 border-emerald-100 group-hover:scale-110 transition-transform">
+                                <ShieldCheck className="w-6 h-6" />
+                              </div>
+                              <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full uppercase tracking-wider">
+                                {vocabulary.filter(v => !v.isPersonal).length} KELİME
+                              </span>
+                            </div>
+                            <div className="mt-6">
+                              <h5 className="text-lg font-black text-neutral-850 uppercase tracking-tight mb-2 group-hover:text-emerald-600 transition-colors">SIRÇA AKADEMİ ATÖLYESİ</h5>
+                              <p className="text-neutral-400 text-xs font-semibold leading-relaxed">
+                                Sistem ve öğretmenleriniz tarafından hazırlanan resmi, müfredata uygun kelime kartları.
+                              </p>
+                            </div>
+                          </button>
+
+                          {/* BİREYSEL KELİME ATÖLYESİ */}
+                          <button
+                            onClick={() => {
+                              setWorkshopSource('personal');
+                            }}
+                            className="bg-white border-4 border-neutral-100 hover:border-indigo-500 p-8 rounded-[2.5em] text-left transition-all hover:shadow-xl hover:scale-[1.02] active:scale-95 group flex flex-col justify-between min-h-[220px] relative overflow-hidden cursor-pointer"
+                          >
+                            <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-500/5 blur-3xl rounded-full -mr-16 -mt-16" />
+                            <div className="flex items-start justify-between w-full">
+                              <div className="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center border-2 border-indigo-100 group-hover:scale-110 transition-transform">
+                                <User className="w-6 h-6" />
+                              </div>
+                              <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 px-3 py-1 rounded-full uppercase tracking-wider">
+                                {vocabulary.filter(v => v.isPersonal).length} KELİME
+                              </span>
+                            </div>
+                            <div className="mt-6">
+                              <h5 className="text-lg font-black text-neutral-850 uppercase tracking-tight mb-2 group-hover:text-indigo-600 transition-colors">BİREYSEL ATÖLYE</h5>
+                              <p className="text-neutral-400 text-xs font-semibold leading-relaxed">
+                                Hikayelerden, videolardan veya manuel olarak kelime listenize eklediğiniz kişisel kelimeleriniz.
+                              </p>
+                            </div>
+                          </button>
+                        </div>
                       </div>
+                    ) : !gameType ? (
+                      workshopSource === 'personal' ? (
+                        <div className="space-y-8 animate-[fadeIn_0.5s_ease-out]">
+                          {/* Welcome Header */}
+                          <div className="bg-white rounded-[2rem] border border-neutral-150 p-6 md:p-8 shadow-sm flex flex-col md:flex-row items-center justify-between gap-6">
+                            <div className="flex items-center space-x-4">
+                              <div className="w-14 h-14 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center border-2 border-indigo-100 shrink-0">
+                                <User className="w-7 h-7" />
+                              </div>
+                              <div>
+                                <h4 className="text-xl font-black tracking-tight text-neutral-800 uppercase mb-1">BİREYSEL KELİME ATÖLYESİ</h4>
+                                <p className="text-neutral-500 font-bold uppercase tracking-widest text-[9px] md:text-[10px]">
+                                  Kişisel kelime her şeydir! Kelime Defterlerinizi yönetin ve otomatik akıllı seslendirmeyi keşfedin!
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Defter Seçici / Yönetici */}
+                          <div className="bg-white rounded-[2rem] border border-neutral-150 p-6 md:p-8 shadow-sm">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+                              <div>
+                                <h5 className="font-extrabold text-[#1e293b] text-base uppercase tracking-tight flex items-center">
+                                  <Layers className="w-5 h-5 text-indigo-500 mr-2" />
+                                  KİŞİSEL KELİME DEFTERLERİ
+                                </h5>
+                                <p className="text-neutral-400 text-[10px] font-bold uppercase tracking-wider mt-0.5">
+                                  Seçtiğiniz defterdeki kelimelerle yukarıdaki oyunları çalışabilirsiniz.
+                                </p>
+                              </div>
+                              <button
+                                onClick={() => {
+                                  const name = prompt("Yeni kelime defterinizin adı ne olsun?");
+                                  if (name && name.trim()) {
+                                    addNewNotebook(name);
+                                  }
+                                }}
+                                className="bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs uppercase tracking-wider py-2.5 px-4 rounded-xl shadow-md transition-all flex items-center justify-center cursor-pointer hover:scale-105 active:scale-95"
+                              >
+                                <Sparkles className="w-4 h-4 mr-1.5" />
+                                YENİ DEFTER EKLE
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                              {personalNotebooks.map((notebook) => {
+                                const wordCount = vocabulary.filter(v => v.isPersonal && (v.notebookId === notebook.id || (notebook.id === 'default' && (!v.notebookId || v.notebookId === 'default')))).length;
+                                const isSelected = selectedNotebookId === notebook.id;
+                                
+                                return (
+                                  <div
+                                    key={notebook.id}
+                                    onClick={() => setSelectedNotebookId(notebook.id)}
+                                    className={`relative p-5 rounded-2xl border-2 transition-all cursor-pointer flex flex-col justify-between min-h-[110px] group ${
+                                      isSelected
+                                        ? 'border-indigo-600 bg-indigo-50/50 shadow-md ring-2 ring-indigo-600/20'
+                                        : 'border-neutral-150 bg-neutral-50/50 hover:bg-white hover:border-indigo-300 hover:shadow-sm'
+                                    }`}
+                                  >
+                                    <div className="flex items-start justify-between">
+                                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                        isSelected ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-600'
+                                      }`}>
+                                        <Book className="w-4 h-4" />
+                                      </div>
+                                      {notebook.id !== 'default' && (
+                                        <div className="flex items-center space-x-1" onClick={(e) => e.stopPropagation()}>
+                                          <button
+                                            onClick={() => {
+                                              const name = prompt("Defterin yeni adı ne olsun?", notebook.name);
+                                              if (name && name.trim() && name.trim() !== notebook.name) {
+                                                renameNotebook(notebook.id, name);
+                                              }
+                                            }}
+                                            className="w-6 h-6 rounded-md bg-neutral-100 hover:bg-neutral-200 text-neutral-400 hover:text-indigo-600 flex items-center justify-center transition-colors"
+                                            title="Yeniden Adlandır"
+                                          >
+                                            <Edit3 className="w-3 h-3" />
+                                          </button>
+                                          <button
+                                            onClick={() => {
+                                              deleteNotebook(notebook.id);
+                                            }}
+                                            className="w-6 h-6 rounded-md bg-neutral-100 hover:bg-red-50 text-neutral-400 hover:text-red-500 flex items-center justify-center transition-colors"
+                                            title="Sil"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                    <div className="mt-3">
+                                      <p className="font-extrabold text-sm uppercase tracking-tight text-neutral-800 line-clamp-1 group-hover:text-indigo-600 transition-colors">
+                                        {notebook.name}
+                                      </p>
+                                      <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-widest mt-0.5">
+                                        {wordCount} KELİME
+                                      </p>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                              
+                              <div
+                                onClick={() => setSelectedNotebookId('all')}
+                                className={`relative p-5 rounded-2xl border-2 transition-all cursor-pointer flex flex-col justify-between min-h-[110px] group ${
+                                  selectedNotebookId === 'all'
+                                    ? 'border-indigo-600 bg-indigo-50/50 shadow-md ring-2 ring-indigo-600/20'
+                                    : 'border-neutral-150 bg-neutral-50/50 hover:bg-white hover:border-indigo-300 hover:shadow-sm'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between">
+                                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                    selectedNotebookId === 'all' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-600'
+                                  }`}>
+                                    <Layers className="w-4 h-4" />
+                                  </div>
+                                </div>
+                                <div className="mt-3">
+                                  <p className="font-extrabold text-sm uppercase tracking-tight text-neutral-800 line-clamp-1 group-hover:text-indigo-600 transition-colors">
+                                    HEPSİ (TÜMÜ)
+                                  </p>
+                                  <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-widest mt-0.5">
+                                    {vocabulary.filter(v => v.isPersonal).length} KELİME
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Add manual word form */}
+                          <div className="bg-white rounded-[2rem] border-4 border-dashed border-indigo-200 hover:border-indigo-400 p-6 shadow-sm transition-colors duration-300">
+                            <div className="flex items-center justify-between mb-4">
+                              <h5 className="font-extrabold text-[#1e293b] text-sm uppercase tracking-tight flex items-center">
+                                <Sparkles className="w-4 h-4 text-indigo-500 mr-2 animate-pulse" />
+                                KELİME EKLE
+                              </h5>
+                              <span className="text-[9px] font-black bg-indigo-50 text-indigo-600 px-3 py-1 rounded-full uppercase tracking-wider">
+                                Aktif Defter: {(personalNotebooks.find(b => b.id === selectedNotebookId) || { name: "Genel Defter" }).name}
+                              </span>
+                            </div>
+                            
+                            <form onSubmit={addManualPersonalWord} className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+                              <div className="space-y-1.5 col-span-1">
+                                <label className="text-[10px] font-black text-neutral-500 uppercase tracking-widest flex items-center justify-between">
+                                  <span>KELİME VEYA CÜMLE</span>
+                                  <button
+                                    type="button"
+                                    onClick={handleAutoTranslate}
+                                    disabled={isTranslatingWord || !customWord.trim()}
+                                    className="text-[9px] font-black text-indigo-600 hover:text-indigo-800 uppercase flex items-center underline ml-2 cursor-pointer disabled:text-neutral-400"
+                                  >
+                                    {isTranslatingWord ? (
+                                      <>
+                                        <Loader2 className="w-3 h-3 animate-spin mr-1" />
+                                        Çevriliyor...
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Languages className="w-3 h-3 mr-1" />
+                                        SIRÇA TRANSLATE İLE ÇEVİR
+                                      </>
+                                    )}
+                                  </button>
+                                </label>
+                                <input
+                                  type="text"
+                                  placeholder="İngilizce veya Türkçe yazın..."
+                                  value={customWord}
+                                  onChange={(e) => setCustomWord(e.target.value)}
+                                  className="w-full bg-neutral-50 border-2 border-neutral-100 hover:border-neutral-300 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-neutral-800 font-bold transition-all outline-none"
+                                  required
+                                />
+                              </div>
+                              
+                              <div className="space-y-1.5 col-span-1">
+                                <label className="text-[10px] font-black text-neutral-500 uppercase tracking-widest">KARŞILIĞI (ÇEVİRİSİ)</label>
+                                <input
+                                  type="text"
+                                  placeholder="Otomatik çevirebilir veya kendiniz yazabilirsiniz..."
+                                  value={customTranslation}
+                                  onChange={(e) => setCustomTranslation(e.target.value)}
+                                  className="w-full bg-neutral-50 border-2 border-neutral-100 hover:border-neutral-300 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-neutral-800 font-bold transition-all outline-none"
+                                  required
+                                />
+                              </div>
+
+                              <div className="col-span-1 flex gap-2">
+                                <div className="space-y-1.5 flex-1 font-sans">
+                                  <label className="text-[10px] font-black text-neutral-500 uppercase tracking-widest">KATEGORİ (OPSİYONEL)</label>
+                                  <input
+                                    type="text"
+                                    placeholder="Örn: Fiil, Sıfat, Kişisel"
+                                    value={customCategory}
+                                    onChange={(e) => setCustomCategory(e.target.value)}
+                                    className="w-full bg-neutral-50 border-2 border-neutral-100 hover:border-neutral-300 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-neutral-800 font-bold transition-all outline-none"
+                                  />
+                                </div>
+                                <button
+                                  type="submit"
+                                  disabled={isSavingWord || !customWord.trim() || !customTranslation.trim()}
+                                  className="bg-indigo-600 hover:bg-indigo-700 disabled:bg-neutral-200 text-white font-black text-[10px] md:text-xs uppercase tracking-tight py-2.5 px-5 rounded-xl transition-all cursor-pointer h-[42px] flex items-center justify-center shrink-0 min-w-[100px] shadow-md hover:shadow-lg hover:scale-105 active:scale-95"
+                                >
+                                  {isSavingWord ? <Loader2 className="w-4 h-4 animate-spin" /> : "EKLE"}
+                                </button>
+                              </div>
+                            </form>
+
+                            {customExample && (() => {
+                              const parsed = parseExample(customExample);
+                              return (
+                                <div className="mt-4 p-4 rounded-2xl bg-indigo-50 border border-indigo-100 text-left space-y-2">
+                                  <div className="flex items-center gap-1.5 text-[9px] font-black text-indigo-600 uppercase tracking-widest">
+                                    <Sparkles className="w-3.5 h-3.5 animate-pulse" />
+                                    <span>AKILLI ÖĞRETİ SİSTEMİ ÖNİZLEME</span>
+                                  </div>
+                                  {parsed.en && (
+                                    <div className="flex items-start gap-2 justify-between">
+                                      <p className="text-xs text-neutral-800 italic font-bold flex-1">
+                                        "{parsed.en}"
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); playSpeech(parsed.en, 'en', true); }}
+                                        className="p-1.5 rounded-lg bg-white hover:bg-neutral-100 text-neutral-500 hover:text-indigo-600 border border-neutral-100/60 shadow-sm flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                                        title="Cümleyi Seslendir"
+                                      >
+                                        <Volume2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+                                  {parsed.tr && (
+                                    <p className="text-xs text-indigo-800 font-semibold mt-1">
+                                      Türkçe Çeviri: {parsed.tr}
+                                    </p>
+                                  )}
+                                  {parsed.note && (
+                                    <div className="p-2.5 rounded-xl bg-indigo-600/10 border border-indigo-600/20 text-[10px] text-indigo-700 font-bold leading-relaxed flex items-start gap-1.5">
+                                      <span className="shrink-0">💡</span>
+                                      <span>{parsed.note}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
+
+                          {/* Personal word list with scroll and delete */}
+                          <div className="bg-white rounded-[2rem] border border-neutral-150 p-6 md:p-8 shadow-sm">
+                            <h5 className="font-extrabold text-[#1e293b] text-sm uppercase tracking-tight mb-4 flex items-center justify-between">
+                              <span>MEVCUT KELİMELER ({selectedNotebookId === 'all' ? 'TÜMÜ' : (personalNotebooks.find(b => b.id === selectedNotebookId) || { name: 'Genel Defter' }).name})</span>
+                              <span className="text-[10px] font-black bg-indigo-50 text-indigo-600 px-3 py-1 rounded-full">
+                                TOPLAM: {currentSourceVocab.length} KELİME
+                              </span>
+                            </h5>
+
+                            {currentSourceVocab.length === 0 ? (
+                              <div className="p-10 text-center text-neutral-400 font-bold uppercase text-[11px] border-2 border-dashed border-neutral-100 rounded-2xl">
+                                Bu defterde henüz kayıtlı kelime bulunmamaktadır. Yukarıdaki formu kullanarak hemen ilk kelimenizi tanımlayın!
+                              </div>
+                            ) : (
+                              <div className="max-h-[450px] overflow-y-auto no-scrollbar divide-y divide-neutral-100 space-y-3">
+                                {currentSourceVocab.map((v) => {
+                                  const wordLang = autoDetectLanguage(v.word);
+                                  const transLang = autoDetectLanguage(v.translation);
+                                  return (
+                                    <div key={v.id} className="flex items-center justify-between p-4 bg-neutral-50 hover:bg-neutral-100 rounded-2xl border border-neutral-100 transition-colors group">
+                                      <div className="flex items-center space-x-3 flex-1 min-w-0">
+                                        <div className="flex flex-col space-y-1">
+                                          <button 
+                                            onClick={() => playSpeech(v.word, wordLang, true)}
+                                            className="w-7 h-7 rounded-lg bg-indigo-50 hover:bg-indigo-105 text-indigo-600 flex items-center justify-center transition-all cursor-pointer shrink-0"
+                                            title={`Telaffuz et (${wordLang.toUpperCase()})`}
+                                          >
+                                            <Volume2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                          <div className="flex items-center space-x-2">
+                                            <p className="font-black text-sm text-neutral-800 uppercase tracking-tight truncate flex items-center gap-1.5">
+                                              <span>{v.word}</span>
+                                              <span className="text-xs shrink-0 select-none animate-pulse" title={v.category || "Kişisel"}>{GRAMMAR_EMOJIS[v.category || "Kişisel"] || "👤"}</span>
+                                            </p>
+                                            <span className="text-[8px] font-bold bg-neutral-200 text-neutral-600 px-1 py-0.2 rounded uppercase shrink-0">
+                                              {wordLang}
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center space-x-2 mt-0.5">
+                                            <p className="text-xs text-indigo-600 font-extrabold uppercase tracking-tight truncate">
+                                              {v.translation}
+                                            </p>
+                                            <span className="text-[8px] font-bold bg-indigo-100 text-indigo-600 px-1 py-0.2 rounded uppercase shrink-0">
+                                              {transLang}
+                                            </span>
+                                            <button 
+                                              onClick={() => playSpeech(v.translation, transLang, true)}
+                                              className="w-5 h-5 rounded hover:bg-indigo-150 text-indigo-500 flex items-center justify-center transition-all cursor-pointer shrink-0"
+                                              title={`Telaffuz et (${transLang.toUpperCase()})`}
+                                            >
+                                              <Volume2 className="w-2.5 h-2.5" />
+                                            </button>
+                                          </div>
+
+                                          {v.example && (() => {
+                                            const parsed = parseExample(v.example);
+                                            return (
+                                              <div className="mt-2 pt-1.5 border-t border-neutral-100/50 space-y-1">
+                                                {parsed.en && (
+                                                  <div className="flex items-start gap-1.5 justify-between">
+                                                    <p className="text-[11px] text-neutral-600 italic font-semibold leading-relaxed flex-1">
+                                                      "{parsed.en}"
+                                                    </p>
+                                                    <button
+                                                      onClick={(e) => { e.stopPropagation(); playSpeech(parsed.en, 'en', true); }}
+                                                      className="p-1 rounded bg-neutral-200/50 hover:bg-indigo-100 hover:text-indigo-600 text-neutral-550 transition-colors cursor-pointer shrink-0"
+                                                      title="Cümleyi Seslendir"
+                                                    >
+                                                      <Volume2 className="w-3 h-3" />
+                                                    </button>
+                                                  </div>
+                                                )}
+                                                {parsed.tr && (
+                                                  <p className="text-[11px] text-emerald-600 font-medium leading-relaxed mt-0.5">
+                                                    Anlamı: {parsed.tr}
+                                                  </p>
+                                                )}
+                                                {parsed.note && (
+                                                  <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-105 text-[9px] text-indigo-600 font-bold leading-relaxed flex items-start gap-1 mt-1">
+                                                    <span className="shrink-0">💡</span>
+                                                    <span>{parsed.note}</span>
+                                                  </div>
+                                                )}
+                                              </div>
+                                            );
+                                          })()}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center space-x-3">
+                                        {v.notebookName && (
+                                          <span className="text-[9px] font-black bg-indigo-50 text-indigo-600 px-2 py-1 rounded-lg uppercase tracking-wider hidden sm:inline-block">
+                                            📁 {v.notebookName}
+                                          </span>
+                                        )}
+                                        <span className={`text-[9px] font-black px-2.5 py-1 rounded-lg uppercase tracking-wider hidden sm:inline-block ${GRAMMAR_STYLES[v.category || "Kişisel"] || "bg-neutral-50 text-neutral-600 border border-neutral-100"}`}>
+                                          {GRAMMAR_SYMBOLS[v.category || "Kişisel"] || `👤 ${v.category || "Kişisel"}`}
+                                        </span>
+                                        <button
+                                          onClick={() => deletePersonalWord(v.id)}
+                                          className="w-8 h-8 rounded-xl bg-red-50 text-red-500 hover:bg-red-100 flex items-center justify-center transition-all cursor-pointer shadow-sm active:scale-95 border border-red-100"
+                                        >
+                                          <Trash2 className="w-4 h-4" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-8 animate-[fadeIn_0.5s_ease-out]">
+                          {/* Welcome Header */}
+                          <div className="bg-white rounded-[2rem] border border-neutral-150 p-6 md:p-8 shadow-sm flex flex-col md:flex-row items-center justify-between gap-6">
+                            <div className="flex items-center space-x-4">
+                              <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center border-2 border-emerald-100 shrink-0">
+                                <ShieldCheck className="w-7 h-7" />
+                              </div>
+                              <div>
+                                <h4 className="text-xl font-black tracking-tight text-neutral-800 uppercase mb-1">SIRÇA AKADEMİ ATÖLYESİ</h4>
+                                <p className="text-neutral-500 font-bold uppercase tracking-widest text-[9px] md:text-[10px]">
+                                  Sistem ve öğretmenleriniz tarafından hazırlanan resmi, müfredata uygun çalışma defterleri!
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Defter Seçici */}
+                          <div className="bg-white rounded-[2rem] border border-neutral-150 p-6 md:p-8 shadow-sm">
+                            <div className="mb-6">
+                              <h5 className="font-extrabold text-[#1e293b] text-base uppercase tracking-tight flex items-center">
+                                <Layers className="w-5 h-5 text-emerald-500 mr-2" />
+                                MEVCUT AKADEMİ DEFTERLERİ
+                              </h5>
+                              <p className="text-neutral-400 text-[10px] font-bold uppercase tracking-wider mt-0.5">
+                                Seçtiğiniz akademisyen defterindeki kelimelerle yukarıdaki oyunları çalışabilirsiniz.
+                              </p>
+                            </div>
+
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                              {adminNotebooks.map((notebook) => {
+                                const wordCount = vocabulary.filter(v => !v.isPersonal && (v.notebookId === notebook.id || (notebook.id === 'default' && (!v.notebookId || v.notebookId === 'default')))).length;
+                                const isSelected = selectedAdminNotebookId === notebook.id;
+                                
+                                return (
+                                  <div
+                                    key={notebook.id}
+                                    onClick={() => setSelectedAdminNotebookId(notebook.id)}
+                                    className={`relative p-5 rounded-2xl border-2 transition-all cursor-pointer flex flex-col justify-between min-h-[110px] group ${
+                                      isSelected
+                                        ? 'border-emerald-600 bg-emerald-50/50 shadow-md ring-2 ring-emerald-600/20'
+                                        : 'border-neutral-150 bg-neutral-50/50 hover:bg-white hover:border-emerald-300 hover:shadow-sm'
+                                    }`}
+                                  >
+                                    <div className="flex items-start justify-between">
+                                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                        isSelected ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-600'
+                                      }`}>
+                                        <BookOpen className="w-4 h-4" />
+                                      </div>
+                                    </div>
+                                    <div className="mt-3">
+                                      <p className="font-extrabold text-sm uppercase tracking-tight text-neutral-800 line-clamp-1 group-hover:text-emerald-600 transition-colors">
+                                        {notebook.name}
+                                      </p>
+                                      <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-widest mt-0.5">
+                                        {wordCount} KELİME
+                                      </p>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                              
+                              <div
+                                onClick={() => setSelectedAdminNotebookId('all')}
+                                className={`relative p-5 rounded-2xl border-2 transition-all cursor-pointer flex flex-col justify-between min-h-[110px] group ${
+                                  selectedAdminNotebookId === 'all'
+                                    ? 'border-emerald-600 bg-emerald-50/50 shadow-md ring-2 ring-emerald-600/20'
+                                    : 'border-neutral-150 bg-neutral-50/50 hover:bg-white hover:border-emerald-300 hover:shadow-sm'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between">
+                                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                    selectedAdminNotebookId === 'all' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-600'
+                                  }`}>
+                                    <Layers className="w-4 h-4" />
+                                  </div>
+                                </div>
+                                <div className="mt-3">
+                                  <p className="font-extrabold text-sm uppercase tracking-tight text-neutral-800 line-clamp-1 group-hover:text-emerald-600 transition-colors">
+                                    HEPSİ (TÜMÜ)
+                                  </p>
+                                  <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-widest mt-0.5">
+                                    {vocabulary.filter(v => !v.isPersonal).length} KELİME
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Akademi Word List */}
+                          <div className="bg-white rounded-[2rem] border border-neutral-150 p-6 md:p-8 shadow-sm">
+                            <h5 className="font-extrabold text-[#1e293b] text-sm uppercase tracking-tight mb-4 flex items-center justify-between">
+                              <span>MEVCUT KELİMELER ({(adminNotebooks.find(b => b.id === selectedAdminNotebookId) || { name: 'Sırça Akademi Atölyesi' }).name})</span>
+                              <span className="text-[10px] font-black bg-emerald-50 text-emerald-600 px-3 py-1 rounded-full">
+                                TOPLAM: {currentSourceVocab.length} KELİME
+                              </span>
+                            </h5>
+
+                            {currentSourceVocab.length === 0 ? (
+                              <div className="p-10 text-center text-neutral-400 font-bold uppercase text-[11px] border-2 border-dashed border-neutral-100 rounded-2xl">
+                                Bu defterde henüz kayıtlı kelime bulunmamaktadır.
+                              </div>
+                            ) : (
+                              <div className="max-h-[450px] overflow-y-auto no-scrollbar divide-y divide-neutral-100 space-y-3">
+                                {currentSourceVocab.map((v) => {
+                                  const wordLang = autoDetectLanguage(v.word);
+                                  const transLang = autoDetectLanguage(v.translation);
+                                  return (
+                                    <div key={v.id} className="flex items-center justify-between p-4 bg-neutral-50 hover:bg-neutral-100 rounded-2xl border border-neutral-100 transition-colors group">
+                                      <div className="flex items-center space-x-3 flex-1 min-w-0">
+                                        <div className="flex flex-col space-y-1">
+                                          <button 
+                                            onClick={() => playSpeech(v.word, wordLang, true)}
+                                            className="w-7 h-7 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-600 flex items-center justify-center transition-all cursor-pointer shrink-0"
+                                            title={`Telaffuz et (${wordLang.toUpperCase()})`}
+                                          >
+                                            <Volume2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                          <div className="flex items-center space-x-2">
+                                            <p className="font-black text-sm text-neutral-800 uppercase tracking-tight truncate flex items-center gap-1.5">
+                                              <span>{v.word}</span>
+                                              <span className="text-xs shrink-0 select-none animate-pulse" title={v.category || "Genel"}>
+                                                {getGrammarCategoryEmoji(v.category || "Genel")}
+                                              </span>
+                                            </p>
+                                            <span className="text-[8px] font-bold bg-neutral-200 text-neutral-600 px-1 py-0.2 rounded uppercase shrink-0">
+                                              {wordLang}
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center space-x-2 mt-0.5">
+                                            <p className="text-xs text-emerald-600 font-extrabold uppercase tracking-tight truncate">
+                                              {v.translation}
+                                            </p>
+                                            <span className="text-[8px] font-bold bg-emerald-100 text-emerald-600 px-1 py-0.2 rounded uppercase shrink-0">
+                                              {transLang}
+                                            </span>
+                                            <button 
+                                              onClick={() => playSpeech(v.translation, transLang, true)}
+                                              className="w-5 h-5 rounded hover:bg-emerald-50 text-emerald-500 flex items-center justify-center transition-all cursor-pointer shrink-0"
+                                              title={`Telaffuz et (${transLang.toUpperCase()})`}
+                                            >
+                                              <Volume2 className="w-2.5 h-2.5" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center space-x-3">
+                                        {v.notebookName && (
+                                          <span className="text-[9px] font-black bg-emerald-50 text-emerald-600 px-2 py-1 rounded-lg uppercase tracking-wider hidden sm:inline-block">
+                                            📁 {v.notebookName}
+                                          </span>
+                                        )}
+                                        <span className={`text-[9px] font-black px-2.5 py-1 rounded-lg uppercase tracking-wider hidden sm:inline-block ${getGrammarCategoryStyles(v.category || "Genel")}`}>
+                                          {getGrammarCategorySymbol(v.category || "Genel")}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )
                     ) : (
                       <div className="h-full">
                         {(() => {
                           const currentVocab = selectedCategory 
-                            ? vocabulary.filter(v => v.category === selectedCategory)
-                            : vocabulary;
+                            ? currentSourceVocab.filter(v => v.category === selectedCategory)
+                            : currentSourceVocab;
                           
-                          if (currentVocab.length === 0) {
+                          if (currentVocab.length === 0 && gameType !== 'slideshow') {
                             return (
                               <div className="flex flex-col items-center justify-center p-20 text-center space-y-4">
                                 <div className="p-4 bg-red-50 text-red-500 rounded-2xl">
@@ -3704,7 +6144,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                             );
                           }
 
-                          const safeIndex = currentCardIndex % currentVocab.length;
+                          const safeIndex = currentVocab.length > 0 ? (currentCardIndex % currentVocab.length) : 0;
 
                           return (
                             <div className="h-full">
@@ -3713,10 +6153,16 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                                 <div className="flex flex-col items-center space-y-4 py-4 max-w-2xl mx-auto w-full">
                                   {currentVocab.map((item, idx) => {
                                     const flipped = revealedWords.has(item.id);
+                                    const parsed = item.example ? parseExample(item.example) : null;
+
+                                    if (flipped && parsed && !parsed.tr && !vocabExampleTranslations[item.id] && !translatingVocabs[item.id]) {
+                                      translateVocabExample(item.id, parsed.en);
+                                    }
+
                                     return (
                                       <div key={item.id} className="w-full perspective-1000">
                                         <motion.div 
-                                          className="relative w-full h-[180px] md:h-[280px] cursor-pointer"
+                                          className="relative w-full h-[220px] md:h-[300px] cursor-pointer"
                                           animate={{ rotateY: flipped ? 180 : 0 }}
                                           transition={{ type: "spring", stiffness: 260, damping: 20 }}
                                           style={{ transformStyle: "preserve-3d" }}
@@ -3732,23 +6178,84 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                                             className="absolute inset-0 bg-white rounded-3xl shadow-sm border border-neutral-100 flex flex-col items-center justify-center text-center p-4 md:p-6"
                                             style={{ backfaceVisibility: "hidden" }}
                                           >
-                                            <h3 className="text-xl md:text-3xl font-black text-[#1e293b] uppercase tracking-tighter leading-tight">
-                                              {item.word}", EN
+                                            <h3 className="text-xl md:text-3xl font-black text-[#1e293b] uppercase tracking-tighter leading-tight flex flex-col items-center gap-2">
+                                              <span>{item.word}</span>
+                                              {item.category && (
+                                                <span className="text-[9px] md:text-[10px] bg-neutral-150 text-neutral-600 px-3 py-1 rounded-full font-black uppercase tracking-wider">
+                                                  {item.category}
+                                                </span>
+                                              )}
                                             </h3>
                                             <p className="text-neutral-400 font-bold uppercase text-[9px] md:text-[10px] tracking-widest mt-2 md:mt-4">
                                               ({idx + 1} / {currentVocab.length})
                                             </p>
                                           </div>
-
+ 
                                           {/* BACK SIDE (Translation + Learned Button) */}
                                           <div 
                                             className="absolute inset-0 bg-white rounded-3xl shadow-sm border border-neutral-100 flex flex-col items-center justify-center text-center overflow-hidden"
                                             style={{ backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}
                                           >
-                                            <div className="flex-1 flex flex-col items-center justify-center p-4 md:p-6">
-                                              <p className="text-[#059669] font-black text-lg md:text-2xl uppercase tracking-tight leading-tight">
+                                            <div className="flex-1 flex flex-col items-center justify-center p-4 md:p-6 w-full">
+                                              <p className="text-[#059669] font-black text-lg md:text-2xl uppercase tracking-tight leading-tight mb-2">
                                                 {item.translation}
                                               </p>
+
+                                              {/* Divider and Examples (Instructional) */}
+                                              {parsed && (
+                                                <div className="mt-2 pt-2 border-t border-neutral-100 flex flex-col items-center w-full">
+                                                  {/* English sentence */}
+                                                  <div className="flex items-center justify-center gap-1.5 max-w-sm px-4">
+                                                    <p className="text-xs md:text-sm font-semibold text-neutral-700 italic leading-snug">
+                                                      "{parsed.en}"
+                                                    </p>
+                                                    <button
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        playSpeech(parsed.en, 'en', true);
+                                                      }}
+                                                      className="p-1 rounded bg-neutral-100 hover:bg-neutral-205 text-neutral-450 hover:text-indigo-600 transition-colors cursor-pointer shrink-0"
+                                                      title="Cümleyi Seslendir"
+                                                    >
+                                                      <Volume2 className="w-3.5 h-3.5" />
+                                                    </button>
+                                                  </div>
+                                                  
+                                                  {/* Turkish translation of sentence */}
+                                                  {parsed.tr ? (
+                                                    <p className="text-[10px] md:text-xs text-[#059669] font-semibold max-w-sm px-4 mt-1">
+                                                      ({parsed.tr})
+                                                    </p>
+                                                  ) : translatingVocabs[item.id] ? (
+                                                    <p className="text-[9px] text-indigo-400 animate-pulse mt-1">
+                                                      Sırça AI Çeviriyor...
+                                                    </p>
+                                                  ) : vocabExampleTranslations[item.id] ? (
+                                                    <p className="text-[10px] md:text-xs text-indigo-600 font-medium max-w-sm px-4 mt-1 flex items-center justify-center gap-1">
+                                                      <span>({vocabExampleTranslations[item.id]})</span>
+                                                      <span className="text-[8px] bg-indigo-50 text-indigo-600 px-1 rounded font-bold uppercase tracking-widest select-none shrink-0">AI</span>
+                                                    </p>
+                                                  ) : (
+                                                    <button 
+                                                      onClick={(e) => { 
+                                                        e.stopPropagation(); 
+                                                        translateVocabExample(item.id, parsed.en); 
+                                                      }} 
+                                                      className="text-[9px] font-black text-indigo-500 hover:text-indigo-700 underline mt-1 cursor-pointer"
+                                                    >
+                                                      Sırça AI ile Çevir
+                                                    </button>
+                                                  )}
+
+                                                  {/* Educational / Teaching note */}
+                                                  {parsed.note && (
+                                                    <div className="mt-2 mx-4 p-2 rounded-xl bg-indigo-50 border border-indigo-100 text-[9px] md:text-[10px] text-indigo-600 font-bold leading-relaxed flex items-start text-left gap-1 max-w-[280px]">
+                                                      <span className="shrink-0">💡</span>
+                                                      <span>{parsed.note}</span>
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              )}
                                             </div>
                                             
                                             <button 
@@ -3768,7 +6275,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                                                   colors: ['#10b981', '#ffffff']
                                                 });
                                               }}
-                                              className={`w-full py-3 md:py-6 font-black uppercase text-xs md:text-base tracking-widest transition-all flex items-center justify-center space-x-2 ${
+                                              className={`w-full py-3 md:py-4 font-black uppercase text-xs md:text-sm tracking-widest transition-all flex items-center justify-center space-x-2 shrink-0 ${
                                                 learnedWords.has(item.id) 
                                                   ? 'bg-[#00c853] text-white' 
                                                   : 'bg-[#10b981] text-white hover:bg-[#059669]'
@@ -3852,138 +6359,273 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                                         <div className="absolute -right-4 -top-4 w-16 h-16 bg-amber-50 rounded-full group-hover:scale-150 transition-all duration-500" />
                                         <span className="inline-block px-3 py-1 bg-amber-100 text-amber-700 rounded-full text-[9px] font-black uppercase tracking-widest mb-4 relative z-10">Hafıza Şifresi</span>
                                         <h4 className="text-lg font-black text-neutral-900 mb-2 relative z-10">{item.title}</h4>
-                                        <div className="bg-amber-50 p-3 rounded-2xl mb-3 border border-amber-100 relative z-10">
-                                          <p className="text-amber-800 font-black text-xl italic tracking-tight">{item.code}</p>
-                                        </div>
-                                        <p className="text-neutral-500 text-sm font-medium leading-relaxed relative z-10">{item.description}</p>
-                                      </motion.div>
-                                    ))
-                                  )}
-                                </div>
-                              )}
+                                         <div className="text-xs font-mono bg-amber-50/50 p-3 rounded-2xl border border-amber-100/50 text-amber-900 font-bold mb-3 relative z-10 font-mono">
+                                           {item.code}
+                                         </div>
+                                         <p className="text-neutral-500 text-xs font-medium leading-relaxed relative z-10">
+                                           {item.description || item.mnemonics}
+                                         </p>
+                                       </motion.div>
+                                     ))
+                                   )}
+                                 </div>
+                               )}
 
-                              {gameType === 'matching' && (
-                                <div className="fixed inset-0 z-[100] bg-white flex flex-col animate-in fade-in zoom-in duration-300 overflow-hidden">
-                                  {/* Header */}
-                                  <div className="flex items-center justify-between px-6 py-4 border-b border-neutral-100 bg-white/80 backdrop-blur-md z-10">
-                                     <button 
-                                       onClick={() => { setGameType(null); setShowGames(false); }}
-                                       className="p-2 bg-neutral-100 hover:bg-neutral-200 rounded-xl transition-all"
-                                     >
-                                       <ArrowLeft className="w-5 h-5 text-neutral-600" />
-                                     </button>
-                                     <div className="flex flex-col items-center">
-                                       <span className="text-[9px] font-black uppercase tracking-[0.2em] text-neutral-400 mb-0.5">KELİME EŞLEŞTİRME</span>
-                                       <div className="flex items-center space-x-2">
-                                         <span className="text-sm font-black text-neutral-900">{matchingScore} PUAN</span>
+                               {gameType === 'matching' && (
+                                 <div className="flex flex-col space-y-6 py-4 w-full max-w-2xl mx-auto select-none">
+                                   {/* Title & Stats */}
+                                   <div className="flex items-center justify-between pb-4 border-b border-neutral-150">
+                                     <div className="flex items-center space-x-2">
+                                       <span className="text-2xl" role="img" aria-label="brain">🧠</span>
+                                       <span className="text-xl md:text-2xl font-black text-[#1e293b] tracking-tight">Kelime Eşleştirme</span>
+                                     </div>
+                                     <span className="text-emerald-600 font-extrabold text-sm md:text-base">{matchingScore} PUAN</span>
+                                   </div>
+                                   
+                                   <div className="flex items-center justify-between text-xs font-mono font-bold text-neutral-500">
+                                     <span>Kalan Kelime: {Math.max(0, matchingPool.length - (matchingCurrentOffset + matchingMatches.length))}</span>
+                                     {matchingPool.length > 0 && (
+                                       <span>Kısım: {Math.floor(matchingCurrentOffset / 5) + 1} / {Math.ceil(matchingPool.length / 5)}</span>
+                                     )}
+                                   </div>
+
+                                   {matchingFinished ? (
+                                     <div className="flex flex-col items-center justify-center py-16 text-center bg-emerald-50/50 rounded-3xl border-2 border-dashed border-emerald-200/60 p-8 space-y-5">
+                                       <div className="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center text-3xl">🏆</div>
+                                       <h3 className="text-xl font-black text-emerald-950 tracking-tight uppercase">Mükemmel Başarı!</h3>
+                                       <p className="text-emerald-800 text-xs font-bold uppercase tracking-wider max-w-sm leading-relaxed">
+                                         Tebrikler! Tüm kelimeleri 5'erli gruplar halinde başarıyla eşleştirerek oyunu tamamladınız!
+                                       </p>
+                                       <button
+                                         onClick={() => {
+                                           const pool = [...matchingPool].sort(() => Math.random() - 0.5);
+                                           setMatchingPool(pool);
+                                           setMatchingScore(0);
+                                           setSelectedEn(null);
+                                           setSelectedTr(null);
+                                           setMatchingFinished(false);
+                                           loadMatchingBatch(pool, 0);
+                                         }}
+                                         className={`px-8 py-3 rounded-2xl font-black text-xs uppercase text-white cursor-pointer hover:shadow-lg hover:scale-105 active:scale-95 transition-all shadow-md ${theme.bg}`}
+                                       >
+                                         Yeniden Başla
+                                       </button>
+                                     </div>
+                                   ) : (
+                                     <div className="grid grid-cols-2 gap-3 md:gap-5">
+                                       {/* Left (English) Column */}
+                                       <div className="flex flex-col gap-3">
+                                         {matchingEn.map(v => {
+                                           const isMatched = matchingMatches.includes(v.id);
+                                           const isSelected = selectedEn?.id === v.id;
+                                           return (
+                                             <button
+                                               key={`en-${v.id}`}
+                                               disabled={isMatched}
+                                               onClick={() => setSelectedEn({ id: v.id, text: v.word })}
+                                               className={`p-4 rounded-2xl font-black text-xs md:text-sm uppercase text-left transition-all min-h-[60px] flex items-center border-[3px] shadow-sm cursor-pointer ${
+                                                 isMatched ? 'opacity-0 pointer-events-none' :
+                                                 isSelected ? `${theme.bg} text-white border-transparent shadow-md scale-[1.02]` : 
+                                                 'bg-white border-neutral-150 text-[#1e293b] hover:border-neutral-400 active:scale-95'
+                                               }`}
+                                             >
+                                               <span className="leading-tight">{v.word}</span>
+                                             </button>
+                                           );
+                                         })}
+                                       </div>
+                                       
+                                       {/* Right (Turkish) Column */}
+                                       <div className="flex flex-col gap-3">
+                                         {matchingTr.map(v => {
+                                           const isMatched = matchingMatches.includes(v.id);
+                                           const isSelected = selectedTr?.id === v.id;
+                                           return (
+                                             <button
+                                               key={`tr-${v.id}`}
+                                               disabled={isMatched}
+                                               onClick={() => {
+                                                 if (!selectedEn) return;
+                                                 if (selectedEn.id === v.id) {
+                                                   const newMatches = [...matchingMatches, v.id];
+                                                   setMatchingMatches(newMatches);
+                                                   setMatchingScore(prev => prev + 10);
+                                                   setSelectedEn(null);
+                                                   setSelectedTr(null);
+    
+                                                   // Confetti and Celebration for Matching Match
+                                                   const teamId = currentThemeId;
+                                                   confetti({
+                                                     particleCount: 30,
+                                                     spread: 50,
+                                                     origin: { y: 0.7 },
+                                                     colors: teamId === 'fb' ? ['#002d72', '#fedd00'] :
+                                                             teamId === 'gs' ? ['#cc0000', '#ffcc00'] :
+                                                             teamId === 'bjk' ? ['#000000', '#ffffff'] :
+                                                             teamId === 'ts' ? ['#7D0022', '#60A5FA'] :
+                                                             undefined
+                                                   });
+
+                                                   if (newMatches.length === matchingEn.length) {
+                                                     const nextOffset = matchingCurrentOffset + 5;
+                                                     if (nextOffset < matchingPool.length) {
+                                                       setTimeout(() => {
+                                                         loadMatchingBatch(matchingPool, nextOffset);
+                                                       }, 1200);
+                                                     } else {
+                                                       setTimeout(() => {
+                                                         setMatchingFinished(true);
+                                                       }, 1200);
+                                                     }
+                                                   }
+                                                 } else {
+                                                   setSelectedTr({ id: v.id });
+                                                   setTimeout(() => setSelectedTr(null), 500);
+                                                 }
+                                               }}
+                                               className={`p-4 rounded-2xl font-bold text-[11px] md:text-sm text-left transition-all min-h-[60px] flex items-center border-[3px] shadow-sm leading-tight cursor-pointer ${
+                                                 isMatched ? 'opacity-0 pointer-events-none' :
+                                                 isSelected ? 'bg-red-500 text-white border-red-500 scale-95 shadow-inner' : 
+                                                 'bg-white border-neutral-150 text-[#475569] hover:border-neutral-400 active:scale-95'
+                                               }`}
+                                             >
+                                               <span className="flex-1">{v.translation}</span>
+                                             </button>
+                                           );
+                                         })}
                                        </div>
                                      </div>
-                                     <div className="w-10 h-10 flex items-center justify-center bg-blue-50 text-blue-600 rounded-xl font-black text-xs">
-                                       {currentVocab.length - matchingMatches.length}
-                                     </div>
-                                  </div>
-
-                                  <div className="flex-1 overflow-y-auto p-4 md:p-8 no-scrollbar pb-24">
-                                    <div className="max-w-4xl mx-auto grid grid-cols-2 gap-3 md:gap-6">
-                                    <div className="flex flex-col gap-3">
-                                      {matchingEn.map(v => {
-                                        const isMatched = matchingMatches.includes(v.id);
-                                        const isSelected = selectedEn?.id === v.id;
-                                        return (
-                                          <button
-                                            key={`en-${v.id}`}
-                                            disabled={isMatched}
-                                            onClick={() => setSelectedEn({ id: v.id, text: v.word })}
-                                            className={`p-3 md:p-5 rounded-xl md:rounded-2xl font-black text-xs md:text-base uppercase text-left transition-all min-h-[50px] md:min-h-[80px] flex items-center border-2 shadow-sm ${
-                                              isMatched ? 'opacity-0 pointer-events-none' :
-                                              isSelected ? `${theme.bg} text-white border-transparent shadow-xl scale-[1.02]` : 
-                                              'bg-white border-[#f1f5f9] text-[#1e293b] hover:border-neutral-300 active:scale-95'
-                                            }`}
-                                          >
-                                            <span className="leading-tight">{v.word}</span>
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                    
-                                    <div className="flex flex-col gap-3">
-                                      {matchingTr.map(v => {
-                                        const isMatched = matchingMatches.includes(v.id);
-                                        const isSelected = selectedTr?.id === v.id;
-                                        return (
-                                          <button
-                                            key={`tr-${v.id}`}
-                                            disabled={isMatched}
-                                            onClick={() => {
-                                              if (!selectedEn) return;
-                                              if (selectedEn.id === v.id) {
-                                                const newMatches = [...matchingMatches, v.id];
-                                                setMatchingMatches(newMatches);
-                                                setMatchingScore(prev => prev + 10);
-                                                setSelectedEn(null);
-                                                setSelectedTr(null);
-
-                                                // Confetti and Celebration for Matching Match
-                                                const teamId = currentThemeId;
-                                                confetti({
-                                                  particleCount: 30,
-                                                  spread: 50,
-                                                  origin: { y: 0.7 },
-                                                  colors: teamId === 'fb' ? ['#002d72', '#fedd00'] :
-                                                          teamId === 'gs' ? ['#cc0000', '#ffcc00'] :
-                                                          teamId === 'bjk' ? ['#000000', '#ffffff'] :
-                                                          teamId === 'ts' ? ['#7D0022', '#60A5FA'] :
-                                                          undefined
-                                                });
-                                              } else {
-                                                setSelectedTr({ id: v.id });
-                                                setTimeout(() => setSelectedTr(null), 500);
-                                              }
-                                            }}
-                                            className={`p-3 md:p-5 rounded-xl md:rounded-2xl font-bold text-[11px] md:text-sm text-left transition-all min-h-[50px] md:min-h-[80px] flex items-center border-2 shadow-sm leading-tight ${
-                                              isMatched ? 'opacity-0 pointer-events-none' :
-                                              isSelected ? 'bg-red-500 text-white border-red-500 scale-95 shadow-inner' : 
-                                              'bg-white border-[#f1f5f9] text-[#475569] hover:border-neutral-300 active:scale-95'
-                                            }`}
-                                          >
-                                            <span className="flex-1">{v.translation}</span>
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                              )}
+                                   )}
+                                 </div>
+                               )}
 
                               {/* 3. QUIZ MODE */}
-                              {gameType === 'quiz' && !quizShowResult && (
-                                <div className="fixed inset-0 z-[100] bg-white flex flex-col animate-in fade-in duration-500 overflow-hidden">
-                                  {/* Header */}
-                                  <div className="flex items-center justify-between px-6 py-4 border-b border-neutral-100 bg-white shadow-sm z-10 transition-all">
-                                     <button 
-                                       onClick={() => { setGameType(null); setShowGames(false); }}
-                                       className="p-2 bg-neutral-100 hover:bg-neutral-200 rounded-xl transition-all"
-                                     >
-                                       <ArrowLeft className="w-5 h-5 text-neutral-600" />
-                                     </button>
-                                     <div className="flex flex-col items-center">
-                                       <span className="text-[9px] font-black uppercase tracking-[0.2em] text-neutral-400 mb-0.5">MİNİ TEST</span>
-                                       <div className="flex items-center space-x-2">
-                                         <span className="text-sm font-black text-neutral-900">{quizScore} PUAN</span>
-                                       </div>
-                                     </div>
-                                     <div className="text-xs font-black text-neutral-400">
-                                       {quizIndex + 1} / {currentVocab.length}
-                                     </div>
-                                  </div>
+                              {gameType === 'quiz' && !quizShowResult && (() => {
+                                const currentItem = currentVocab[quizIndex % currentVocab.length];
+                                const parsed = currentItem?.example ? parseExample(currentItem.example) : null;
 
-                                  <div className="flex-1 overflow-y-auto p-6 md:p-12 flex flex-col items-center justify-center space-y-12 no-scrollbar">
-                                    <h2 className="text-3xl md:text-5xl font-black text-center tracking-tighter text-[#1e293b] leading-tight px-4">
-                                      {currentVocab[quizIndex % currentVocab.length]?.word}
-                                    </h2>
+                                return (
+                                  <div className="flex flex-col space-y-6 py-4 w-full max-w-xl mx-auto select-none">
+                                    {/* Stats Row */}
+                                    <div className="flex items-center justify-between pb-4 border-b border-neutral-150">
+                                      <span className="text-sm font-black text-[#1e293b]">Soru: {quizIndex + 1} / {currentVocab.length}</span>
+                                      <span className="text-emerald-600 font-black text-sm md:text-base">{quizScore} PUAN</span>
+                                    </div>
+
+                                    {/* Large Question Word */}
+                                    <div className="py-8 text-center bg-white rounded-3xl border border-neutral-100 shadow-sm p-6 relative">
+                                      <h2 className="text-3xl md:text-5xl font-black tracking-tighter text-[#1e293b] leading-tight">
+                                        {currentItem?.word}
+                                      </h2>
+                                      
+                                      {!quizSelectedAnswer && parsed && (
+                                        <div className="mt-4">
+                                          <button 
+                                            onClick={() => setQuizShowHint(prev => !prev)}
+                                            className="text-[10px] font-black text-indigo-500 hover:text-indigo-700 uppercase tracking-wider flex items-center justify-center gap-1 mx-auto bg-indigo-50 px-3 py-1.5 rounded-full cursor-pointer transition-all hover:bg-indigo-100"
+                                          >
+                                            <Sparkles className="w-3 h-3 text-indigo-500" />
+                                            <span>{quizShowHint ? 'İpucunu Gizle' : 'Cümle İçi İpucu Göster'}</span>
+                                          </button>
+                                          
+                                          {quizShowHint && (
+                                            <motion.div 
+                                              initial={{ opacity: 0, y: 5 }}
+                                              animate={{ opacity: 1, y: 0 }}
+                                              className="mt-3 p-3 bg-neutral-50 rounded-2xl border border-neutral-100 text-xs md:text-sm text-neutral-600 italic leading-relaxed px-4 select-text flex items-center justify-center gap-1.5"
+                                            >
+                                              <span>"{parsed.en}"</span>
+                                              <button
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  playSpeech(parsed.en, 'en', true);
+                                                }}
+                                                className="p-1 rounded bg-white hover:bg-neutral-100 text-neutral-500 hover:text-indigo-600 border border-neutral-100/60 shadow-sm transition-colors cursor-pointer shrink-0"
+                                                title="Cümleyi Seslendir"
+                                              >
+                                                <Volume2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            </motion.div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
                                     
-                                    <div className="grid grid-cols-1 gap-3 w-full px-4">
+                                    {/* Explanation / Example card shown after answering */}
+                                    {quizSelectedAnswer && currentItem && (
+                                      <motion.div 
+                                        initial={{ opacity: 0, y: -10 }}
+                                        animate={{ opacity: 1, y: 0 }}
+                                        className="p-5 bg-neutral-50 border border-neutral-150 rounded-3xl text-center space-y-2 select-text"
+                                      >
+                                        <p className="text-[10px] font-black tracking-widest text-indigo-500 uppercase">EĞİTİCİ NOT / DETAYLI ÇÖZÜM</p>
+                                        
+                                        <div className="flex flex-col items-center">
+                                          <p className="text-[#0f172a] font-black text-xl">
+                                            {currentItem.word} = <span className="text-[#059669] font-extrabold">{currentItem.translation}</span>
+                                          </p>
+                                          {currentItem.category && (
+                                            <span className="text-[9px] font-black uppercase tracking-wider bg-neutral-150 text-neutral-600 px-3 py-1 rounded-full mt-1.5">
+                                              {currentItem.category}
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        {parsed && (
+                                          <div className="pt-3 border-t border-dashed border-neutral-200 mt-2">
+                                            <p className="text-[10px] font-black tracking-wider text-neutral-400 uppercase mb-1">CÜMLE İÇİNDE KULLANIMI:</p>
+                                            <div className="flex items-center justify-center gap-1.5 px-4 leading-relaxed">
+                                              <p className="text-xs md:text-sm font-semibold italic text-neutral-850">
+                                                "{parsed.en}"
+                                              </p>
+                                              <button
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  playSpeech(parsed.en, 'en', true);
+                                                }}
+                                                className="p-1 rounded bg-neutral-100 hover:bg-neutral-205 text-neutral-500 hover:text-indigo-600 transition-colors cursor-pointer shrink-0"
+                                                title="Cümleyi Seslendir"
+                                              >
+                                                <Volume2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
+
+                                            {/* Trigger auto background translate for Quiz too */}
+                                            {(() => {
+                                              if (!parsed.tr && !vocabExampleTranslations[currentItem.id] && !translatingVocabs[currentItem.id]) {
+                                                translateVocabExample(currentItem.id, parsed.en);
+                                              }
+                                              return null;
+                                            })()}
+
+                                            {parsed.tr ? (
+                                              <p className="text-[11px] md:text-xs text-neutral-500 font-bold max-w-sm mx-auto mt-1 leading-snug">
+                                                ({parsed.tr})
+                                              </p>
+                                            ) : translatingVocabs[currentItem.id] ? (
+                                              <p className="text-[9px] text-indigo-400 animate-pulse mt-1">
+                                                Sırça AI Çeviriyor...
+                                              </p>
+                                            ) : vocabExampleTranslations[currentItem.id] ? (
+                                              <p className="text-[11px] md:text-xs text-indigo-600 font-bold max-w-sm mx-auto mt-1 leading-snug flex items-center justify-center gap-1.5">
+                                                <span>({vocabExampleTranslations[currentItem.id]})</span>
+                                                <span className="text-[8px] bg-indigo-50 text-indigo-600 px-1 rounded font-black uppercase tracking-widest select-none shrink-0 border border-indigo-100">AI</span>
+                                              </p>
+                                            ) : (
+                                              <button 
+                                                onClick={() => translateVocabExample(currentItem.id, parsed.en)} 
+                                                className="text-[10px] font-black text-indigo-500 hover:text-indigo-700 underline mt-1 cursor-pointer"
+                                              >
+                                                Sırça AI ile Çevir
+                                              </button>
+                                            )}
+                                          </div>
+                                        )}
+                                      </motion.div>
+                                    )}
+
+                                    {/* Choices Grid */}
+                                    <div className="grid grid-cols-1 gap-3 w-full">
                                       {quizOptions.map((opt, i) => {
                                         const isSelected = quizSelectedAnswer === opt.text;
                                         const showCorrect = quizSelectedAnswer && opt.isCorrect;
@@ -3994,11 +6636,11 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                                             key={i}
                                             disabled={!!quizSelectedAnswer}
                                             onClick={() => handleQuizAnswer(opt)}
-                                            className={`p-5 rounded-2xl md:rounded-[2rem] font-bold text-sm md:text-lg text-center transition-all border-2 shadow-sm active:scale-[0.98] ${
-                                              showCorrect ? 'bg-emerald-500 text-white border-emerald-500 shadow-lg' :
-                                              showWrong ? 'bg-red-500 text-white border-red-500 animate-shake' :
-                                              isSelected ? 'bg-neutral-900 text-white border-neutral-900' :
-                                              'bg-white border-[#f1f5f9] text-[#1e293b] hover:border-neutral-300'
+                                            className={`p-4 rounded-2xl font-bold text-sm md:text-md text-left transition-all border-2 border-transparent shadow-sm cursor-pointer active:scale-[0.98] ${
+                                              showCorrect ? 'bg-[#10b981] text-white border-transparent shadow-lg' :
+                                              showWrong ? 'bg-red-500 text-white border-transparent animate-shake' :
+                                              isSelected ? 'bg-neutral-900 text-white border-transparent' :
+                                              'bg-white border-neutral-100 text-[#1e293b] hover:border-neutral-300'
                                             }`}
                                           >
                                             <span dangerouslySetInnerHTML={{ __html: formatExamText(opt.text) }} />
@@ -4006,587 +6648,285 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                                         );
                                       })}
                                     </div>
+
+                                    {/* Next Action Button */}
+                                    <div className="pt-4">
+                                      {quizSelectedAnswer ? (
+                                        <motion.button 
+                                          initial={{ opacity: 0, y: 10 }}
+                                          animate={{ opacity: 1, y: 0 }}
+                                          onClick={() => {
+                                            if (quizIndex < currentVocab.length - 1) {
+                                              setQuizIndex(prev => prev + 1);
+                                              loadQuizQuestion(quizIndex + 1);
+                                            } else {
+                                              setQuizShowResult(true);
+                                            }
+                                          }}
+                                          className="w-full py-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-black uppercase tracking-widest text-xs md:text-sm shadow-md transition-all cursor-pointer"
+                                        >
+                                          {quizIndex === currentVocab.length - 1 ? 'Testi Bitir' : 'Sıradaki Soru'}
+                                        </motion.button>
+                                      ) : (
+                                         <div className="h-[48px]" /> /* Placeholder to keep layout stable */
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+
+                              {gameType === 'quiz' && quizShowResult && (
+                                <div className="flex flex-col space-y-6 py-6 w-full max-w-md mx-auto rounded-3xl bg-white border border-neutral-150 p-6 shadow-xl text-center select-none">
+                                  <div className="w-20 h-20 bg-indigo-50 text-indigo-600 rounded-3xl flex items-center justify-center mx-auto mb-2">
+                                    <Trophy className="w-10 h-10" />
+                                  </div>
+                                  <div>
+                                    <h3 className="text-2xl font-black tracking-tighter text-[#1e293b] uppercase mb-1">MİNİ TEST TAMAMLANDI</h3>
+                                    <p className="text-neutral-400 font-bold uppercase text-[10px] tracking-widest">
+                                      Tebrikler, tüm soruları yanıtladın!
+                                    </p>
                                   </div>
 
-                                  <div className="px-4 pb-10">
-                                    {quizSelectedAnswer ? (
-                                      <motion.button 
-                                        initial={{ opacity: 0, y: 10 }}
-                                        animate={{ opacity: 1, y: 0 }}
-                                        onClick={() => {
-                                          if (quizIndex < currentVocab.length - 1) {
-                                            setQuizIndex(prev => prev + 1);
-                                            loadQuizQuestion(quizIndex + 1);
-                                          } else {
-                                            setQuizShowResult(true);
-                                          }
-                                        }}
-                                        className="w-full py-5 bg-[#cbd5e1] text-[#475569] rounded-2xl font-black uppercase tracking-widest text-sm shadow-sm transition-all hover:brightness-95"
-                                      >
-                                        {quizIndex === currentVocab.length - 1 ? 'Testi Bitir' : 'Sıradaki Soru'}
-                                      </motion.button>
-                                    ) : (
-                                       <div className="h-[60px]" /> /* Placeholder to keep layout stable */
-                                    )}
+                                  <div className="grid grid-cols-2 gap-4 py-4">
+                                    <div className="bg-neutral-50 p-4 rounded-2xl border border-neutral-100">
+                                      <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1">Doğru Sayısı</p>
+                                      <p className="text-2xl font-black text-emerald-600">{quizScore / 10} / {currentVocab.length}</p>
+                                    </div>
+                                    <div className="bg-neutral-50 p-4 rounded-2xl border border-neutral-100">
+                                      <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1">Toplam Puan</p>
+                                      <p className="text-2xl font-black text-neutral-900">{quizScore}</p>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-col space-y-3 pt-2">
+                                    <button 
+                                      onClick={() => {
+                                        setQuizScore(0);
+                                        setQuizIndex(0);
+                                        setQuizShowResult(false);
+                                        loadQuizQuestion(0);
+                                      }}
+                                      className="py-4 bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-xs tracking-widest rounded-2xl transition-all cursor-pointer shadow-md active:scale-95 animate-pulse"
+                                    >
+                                      Testi Yeniden Başlat
+                                    </button>
+                                    <button 
+                                      onClick={() => {
+                                        setGameType(null);
+                                        setQuizShowResult(false);
+                                      }}
+                                      className="py-4 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 font-black uppercase text-xs tracking-widest rounded-2xl transition-all cursor-pointer active:scale-95"
+                                    >
+                                      Atölye Menüsüne Dön
+                                    </button>
                                   </div>
                                 </div>
                               )}
 
                               {/* 4. LEGO MODE */}
                               {gameType === 'lego' && (
-                                <div className="fixed inset-0 z-[100] bg-neutral-50 flex flex-col animate-in fade-in zoom-in duration-300 overflow-hidden">
-                                  {/* Header */}
-                                  <div className="flex items-center justify-between px-6 py-4 border-b border-neutral-200 bg-white shadow-sm z-10 transition-all">
-                                     <button 
-                                       onClick={() => { setGameType(null); setShowGames(false); }}
-                                       className="p-2 bg-neutral-100 hover:bg-neutral-200 rounded-xl transition-all"
-                                     >
-                                       <ArrowLeft className="w-5 h-5 text-neutral-600" />
-                                     </button>
-                                     <div className="flex flex-col items-center">
-                                       <span className="text-[9px] font-black uppercase tracking-[0.2em] text-neutral-400 mb-0.5">LEGO DİZME</span>
-                                       <span className="text-xs font-black text-neutral-900">{currentCardIndex + 1} / {currentVocab.length}</span>
-                                     </div>
-                                     <div className="w-10" />
+                                <div className="flex flex-col space-y-6 py-4 w-full max-w-xl mx-auto select-none">
+                                  {/* Stats Row */}
+                                  <div className="flex items-center justify-between pb-4 border-b border-neutral-100">
+                                    <span className="text-sm font-black text-neutral-800 uppercase tracking-tight">Lego Dizme</span>
+                                    <span className="text-zinc-500 font-bold text-xs">{currentCardIndex + 1} / {currentVocab.length}</span>
                                   </div>
 
-                                  <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center space-y-12 py-8 no-scrollbar">
-                                  <div className="text-center space-y-4">
-                                    <div className="text-[10px] font-black uppercase tracking-[0.3em] text-neutral-400">Türkçe Karşılığı</div>
-                                    <div className="text-4xl font-black tracking-tighter text-neutral-900 uppercase">
-                                      {currentVocab[currentCardIndex % currentVocab.length]?.translation}
+                                  <div className="flex flex-col items-center justify-center space-y-8 py-4 bg-white rounded-3xl border border-neutral-150 p-6 shadow-sm">
+                                    <div className="text-center space-y-2">
+                                      <div className="text-[10px] font-black uppercase tracking-[0.3em] text-neutral-400">Türkçe Karşılığı</div>
+                                      <div className="text-3xl font-black tracking-tighter text-neutral-900 uppercase">
+                                        {currentVocab[currentCardIndex % currentVocab.length]?.translation}
+                                      </div>
                                     </div>
-                                  </div>
 
-                                  <div className="flex flex-wrap justify-center gap-3 min-h-[80px]">
-                                    {(currentVocab[currentCardIndex % currentVocab.length]?.word || '').split('').map((char: string, i: number) => {
-                                      const isFilled = (shuffledVocab[currentCardIndex % currentVocab.length]?.userWord || '').length > i;
-                                      return (
-                                        <div key={i} className={`w-12 h-16 rounded-xl flex items-center justify-center text-2xl font-black uppercase transition-all ${
-                                          isFilled ? 'bg-neutral-900 text-white border-b-4 border-neutral-700' : 'bg-neutral-100 border-b-4 border-neutral-300 text-neutral-300'
-                                        }`}>
-                                          {isFilled ? (shuffledVocab[currentCardIndex % currentVocab.length]?.userWord || '')[i] : '?'}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
+                                    {/* Unchecked Empty Slots */}
+                                    <div className="flex flex-wrap justify-center gap-2 min-h-[70px]">
+                                      {(currentVocab[currentCardIndex % currentVocab.length]?.word || '').split('').map((char: string, i: number) => {
+                                        const isFilled = (shuffledVocab[currentCardIndex % currentVocab.length]?.userWord || '').length > i;
+                                        return (
+                                          <div key={i} className={`w-10 h-14 rounded-xl flex items-center justify-center text-xl font-black uppercase transition-all ${
+                                            isFilled ? 'bg-neutral-900 text-white border-b-4 border-neutral-700' : 'bg-neutral-100 border-b-4 border-neutral-300 text-neutral-300'
+                                          }`}>
+                                            {isFilled ? (shuffledVocab[currentCardIndex % currentVocab.length]?.userWord || '')[i] : '?'}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
 
-                                  <div className="flex flex-wrap justify-center gap-3">
-                                    {(shuffledVocab[currentCardIndex % currentVocab.length]?.scrambled || []).map((char: string, i: number) => {
-                                      const isUsed = (shuffledVocab[currentCardIndex % currentVocab.length]?.usedIndices || []).includes(i);
-                                      return (
-                                        <button
-                                          key={i}
-                                          disabled={isUsed}
-                                          onClick={() => {
-                                            const current = shuffledVocab[currentCardIndex % currentVocab.length] || { userWord: '', usedIndices: [], isSentence: false };
-                                            const newUserWord = current.userWord + char;
-                                            const newUsedIndices = [...current.usedIndices, i];
-                                            
-                                            const newShuffled = [...shuffledVocab];
-                                            newShuffled[currentCardIndex % currentVocab.length] = { ...current, userWord: newUserWord, usedIndices: newUsedIndices };
-                                            setShuffledVocab(newShuffled);
-
-                                            if (newUserWord === currentVocab[currentCardIndex % currentVocab.length].word) {
-                                              setTimeout(() => {
-                                                if (currentCardIndex < currentVocab.length - 1) {
-                                                  setCurrentCardIndex(currentCardIndex + 1);
-                                                } else {
-                                                  setGameType(null);
-                                                }
-                                              }, 1000);
-                                            } else if (newUsedIndices.length === (current.scrambled?.length || 0)) {
-                                              setTimeout(() => {
-                                                const resetShuffled = [...shuffledVocab];
-                                                resetShuffled[currentCardIndex % currentVocab.length] = { ...current, userWord: '', usedIndices: [] };
-                                                setShuffledVocab(resetShuffled);
-                                              }, 1000);
-                                            }
-                                          }}
-                                          className={`w-14 h-14 rounded-xl flex items-center justify-center text-xl font-black uppercase transition-all ${
-                                            isUsed ? 'bg-neutral-100 text-neutral-200 border-neutral-100' : 'bg-white border-2 border-neutral-200 text-neutral-900 hover:border-neutral-900 hover:-translate-y-1 shadow-sm'
-                                          }`}
-                                        >
-                                          {char}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-
-                                  <button 
-                                    onClick={() => {
-                                      const current = currentVocab[currentCardIndex % currentVocab.length];
-                                      const parts = current.word.split('');
-                                      const resetShuffled = [...shuffledVocab];
-                                      resetShuffled[currentCardIndex % currentVocab.length] = { 
-                                        userWord: '', 
-                                        usedIndices: [], 
-                                        scrambled: [...parts].sort(() => Math.random() - 0.5),
-                                        isSentence: false
-                                      };
-                                      setShuffledVocab(resetShuffled);
-                                    }}
-                                    className="text-[10px] font-black uppercase tracking-widest text-neutral-400 hover:text-neutral-900 transition-all flex items-center space-x-2"
-                                  >
-                                    <RefreshCw className="w-3 h-3" />
-                                    <span>Sıfırla</span>
-                                  </button>
-                                 </div>
-                                </div>
-                              )}
-
-                               {/* 5. VOCABULARY OKEY */}
-                               {gameType === 'okey' && (
-                                <div className="fixed inset-0 z-[100] bg-[#064e3b] flex flex-col animate-in fade-in zoom-in duration-500 overflow-hidden">
-                                  {/* Table Cloth Background Texture */}
-                                  <div className="absolute inset-0 opacity-[0.03] pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/felt.png')]" />
-                                  <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(16,185,129,0.1)_0%,transparent_100%)] pointer-events-none" />
-
-                                  {/* Orientation Warning for Mobile Portrait */}
-                                  <AnimatePresence>
-                                    {isPortrait && window.innerWidth < 1024 && (
-                                      <motion.div 
-                                        initial={{ opacity: 0 }}
-                                        animate={{ opacity: 1 }}
-                                        exit={{ opacity: 0 }}
-                                        className="fixed inset-0 z-[200] bg-neutral-900 flex flex-col items-center justify-center p-8 text-center space-y-8"
-                                      >
-                                        <motion.div 
-                                          animate={{ rotate: 90 }}
-                                          transition={{ repeat: Infinity, duration: 2, ease: "easeInOut" }}
-                                          className="w-32 h-32 bg-white/5 rounded-[2.5rem] flex items-center justify-center border-4 border-white/10 shadow-[0_0_50px_rgba(255,255,255,0.05)]"
-                                        >
-                                          <Smartphone className="w-16 h-16 text-amber-400" />
-                                        </motion.div>
-                                        <div className="space-y-4 max-w-xs">
-                                          <h3 className="text-3xl font-black text-white uppercase tracking-tighter leading-none">EKRANI DÖNDÜR</h3>
-                                          <p className="text-white/40 font-bold uppercase text-[10px] tracking-widest leading-relaxed">
-                                            Okey masasında yerini almak için telefonunu yatay konuma getirmelisin.
-                                          </p>
-                                        </div>
-                                        <div className="flex flex-col space-y-3 w-full max-w-[240px]">
-                                          <button 
+                                    {/* Letters Bricks */}
+                                    <div className="flex flex-wrap justify-center gap-2">
+                                      {(shuffledVocab[currentCardIndex % currentVocab.length]?.scrambled || []).map((char: string, i: number) => {
+                                        const isUsed = (shuffledVocab[currentCardIndex % currentVocab.length]?.usedIndices || []).includes(i);
+                                        return (
+                                          <button
+                                            key={i}
+                                            disabled={isUsed}
                                             onClick={() => {
-                                              if (document.documentElement.requestFullscreen) {
-                                                document.documentElement.requestFullscreen().catch(() => {});
-                                              }
-                                              if (screen.orientation && 'lock' in screen.orientation) {
-                                                // @ts-ignore
-                                                screen.orientation.lock('landscape').catch(() => {});
+                                              const current = shuffledVocab[currentCardIndex % currentVocab.length] || { userWord: '', usedIndices: [], scrambled: [], isSentence: false };
+                                              const newUserWord = current.userWord + char;
+                                              const newUsedIndices = [...current.usedIndices, i];
+                                              
+                                              const newShuffled = [...shuffledVocab];
+                                              newShuffled[currentCardIndex % currentVocab.length] = { ...current, userWord: newUserWord, usedIndices: newUsedIndices };
+                                              setShuffledVocab(newShuffled);
+
+                                              if (newUserWord === currentVocab[currentCardIndex % currentVocab.length].word) {
+                                                setTimeout(() => {
+                                                  if (currentCardIndex < currentVocab.length - 1) {
+                                                    setCurrentCardIndex(currentCardIndex + 1);
+                                                  } else {
+                                                    setGameType(null);
+                                                  }
+                                                }, 1000);
+                                              } else if (newUsedIndices.length === (current.scrambled?.length || 0)) {
+                                                setTimeout(() => {
+                                                  const resetShuffled = [...shuffledVocab];
+                                                  resetShuffled[currentCardIndex % currentVocab.length] = { ...current, userWord: '', usedIndices: [] };
+                                                  setShuffledVocab(resetShuffled);
+                                                }, 1000);
                                               }
                                             }}
-                                            className="w-full bg-amber-500 text-black py-5 rounded-2xl font-black text-xs uppercase tracking-widest shadow-2xl shadow-amber-500/20 active:scale-95 transition-all border-b-4 border-amber-700"
+                                            className={`w-12 h-12 rounded-xl flex items-center justify-center text-lg font-black uppercase transition-all cursor-pointer ${
+                                              isUsed ? 'bg-neutral-100 text-neutral-200 border-neutral-100 pointer-events-none' : 'bg-white border-2 border-neutral-200 text-neutral-900 hover:border-neutral-900 hover:-translate-y-1 shadow-sm'
+                                            }`}
                                           >
-                                            OTOMATİK DÖNDÜR
+                                            {char}
                                           </button>
-                                          <button 
-                                            onClick={() => { setShowGames(false); setGameType(null); }}
-                                            className="w-full bg-white/5 text-white/40 py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-white/10 transition-all"
-                                          >
-                                            OYUNDAN ÇIK
-                                          </button>
-                                        </div>
-                                        <p className="text-[9px] font-black text-amber-500/50 uppercase tracking-[0.3em] font-mono">SIRÇA AKADEMİ OKEY V1.0</p>
-                                      </motion.div>
-                                    )}
-                                  </AnimatePresence>
+                                        );
+                                      })}
+                                    </div>
 
-                                  {/* MINI STATUS BAR - TOP */}
-                                  <div className="flex justify-between items-center px-6 py-2 bg-black/40 backdrop-blur-xl border-b border-white/10 z-10">
-                                     <div className="flex items-center space-x-4">
-                                       <button 
-                                         onClick={() => { setGameType(null); setShowGames(false); }}
-                                         className="p-2 bg-white/5 hover:bg-white/10 rounded-xl transition-all"
-                                       >
-                                         <ArrowLeft className="w-5 h-5 text-white" />
-                                       </button>
-                                       <div className="flex flex-col">
-                                         <span className="text-emerald-400 font-black text-[8px] uppercase tracking-[0.25em]">PROFESYONEL MASA</span>
-                                         <span className="text-amber-400 font-black text-sm">{okeyChips.toLocaleString()} ₺</span>
-                                       </div>
-                                     </div>
-
-                                     <div className="flex items-center space-x-8">
-                                       <div className="flex flex-col items-center">
-                                         <span className="text-white/30 text-[7px] font-black uppercase tracking-widest">SÜRE</span>
-                                         <span className={`text-lg font-black tabular-nums ${okeyTimeLeft < 10 ? 'text-red-500' : 'text-white'}`}>{okeyTimeLeft}s</span>
-                                       </div>
-                                       <button 
-                                         onClick={() => {
-                                           const colors = ['text-neutral-900', 'text-red-500', 'text-blue-500', 'text-amber-500'];
-                                           const rack = Array.from({ length: 21 }, () => ({
-                                             value: Math.floor(Math.random() * 13) + 1,
-                                             color: colors[Math.floor(Math.random() * colors.length)]
-                                           }));
-                                           setOkeyRack(rack);
-                                           setOkeyIndicator({
-                                             value: Math.floor(Math.random() * 13) + 1,
-                                             color: colors[Math.floor(Math.random() * colors.length)]
-                                           });
-                                           setOkeyOpenedSets([]);
-                                           setOkeyBotSets([[], [], []]);
-                                           setOkeyDiscards([[], [], [], []]);
-                                           setOkeyTurn(0);
-                                           setOkeyCenterCount(101);
-                                           setOkeyStatus('waiting');
-                                           setRecentlyDrawnTile(null);
-                                           setOkeyTimeLeft(30);
-                                         }}
-                                         className="p-1.5 bg-white/5 hover:bg-white/20 rounded-lg transition-all"
-                                       >
-                                         <RefreshCw className="w-4 h-4 text-white/40" />
-                                       </button>
-                                     </div>
-                                  </div>
-
-                                  {/* THE TABLE AREA - FLEX GROW TO FILL CENTER */}
-                                  <div className="flex-1 min-h-[160px] relative flex items-center justify-center p-2 md:p-4 bg-emerald-950/90 shadow-[inset_0_0_80px_rgba(0,0,0,0.8)] overflow-hidden border-t-2 border-emerald-900/50">
-                                       {/* Table Felt Glow & Patterns */}
-                                       <div className="absolute inset-0 bg-[radial-gradient(circle,rgba(16,185,129,0.25)_0%,transparent_75%)]" />
-                                       <div className="absolute inset-0 flex items-center justify-center opacity-[0.02]">
-                                         <span className="text-[10vw] font-black text-white pointer-events-none select-none tracking-tighter">SIRÇA</span>
-                                       </div>
-
-                                       {/* PLAYER POSITIONS */}
-                                       {/* BOT 2 (TOP) */}
-                                       <div className="absolute top-2 sm:top-4 left-1/2 -translate-x-1/2 flex flex-col items-center">
-                                         <div className="relative">
-                                           <div className={`w-8 h-8 sm:w-10 sm:h-10 rounded-full border-2 p-0.5 transition-all duration-700 ${okeyTurn === 2 ? 'border-amber-400 scale-110 shadow-[0_0_20px_rgba(245,158,11,0.6)]' : 'border-white/10'}`}>
-                                             <img src="https://api.dicebear.com/7.x/avataaars/svg?seed=Yilmaz" className="w-full h-full rounded-full bg-black/40" alt="Yılmaz O." />
-                                           </div>
-                                         </div>
-                                         <div className="flex gap-0.5 sm:gap-1 h-4 sm:h-6 mt-1 scale-[0.6] sm:scale-[0.8] origin-top opacity-80">
-                                           {okeyBotSets[1]?.slice(0, 2).map((set, si) => (
-                                             <div key={si} className="flex -space-x-1">
-                                               {set.slice(0, 3).map((t: any, ti: number) => (
-                                                 <div key={ti} className="w-4 h-6 bg-[#fefce8] rounded-[2px] flex items-center justify-center shadow-lg border-b-[2px] border-neutral-300">
-                                                 </div>
-                                               ))}
-                                             </div>
-                                           ))}
-                                         </div>
-                                       </div>
-
-                                       {/* BOT 1 (LEFT) */}
-                                       <div className="absolute top-1/2 left-2 sm:left-4 -translate-y-1/2 flex flex-col items-center">
-                                         <div className={`w-8 h-8 sm:w-10 sm:h-10 rounded-full border-2 p-0.5 transition-all duration-700 ${okeyTurn === 1 ? 'border-amber-400 scale-110 shadow-[0_0_20px_rgba(245,158,11,0.6)]' : 'border-white/10'}`}>
-                                           <img src="https://api.dicebear.com/7.x/avataaars/svg?seed=Mahmut" className="w-full h-full rounded-full bg-black/40" alt="Mahmut Y." />
-                                         </div>
-                                       </div>
-
-                                       {/* BOT 3 (RIGHT) */}
-                                       <div className="absolute top-1/2 right-2 sm:right-4 -translate-y-1/2 flex flex-col items-center">
-                                         <div className={`w-8 h-8 sm:w-10 sm:h-10 rounded-full border-2 p-0.5 transition-all duration-700 ${okeyTurn === 3 ? 'border-amber-400 scale-110 shadow-[0_0_20px_rgba(245,158,11,0.6)]' : 'border-white/10'}`}>
-                                           <img src="https://api.dicebear.com/7.x/avataaars/svg?seed=Emre" className="w-full h-full rounded-full bg-black/40" alt="Emre K." />
-                                         </div>
-                                       </div>
-
-                                       {/* CENTER DECK AREA */}
-                                       <div className="bg-emerald-900/60 p-4 md:p-6 rounded-[2rem] border border-white/10 flex flex-col items-center justify-center space-y-4 shadow-[inset_0_0_40px_rgba(0,0,0,0.5)]">
-                                          <div className="flex items-center space-x-6 md:space-x-10">
-                                            {/* Draw Pile */}
-                                            <div className="relative group">
-                                              <div className="absolute -top-1.5 -left-1.5 w-10 h-14 bg-[#3a261a] rounded-xl shadow-2xl" />
-                                              <button 
-                                                disabled={okeyTurn !== 0 || okeyStatus !== 'waiting' || okeyRack.length >= 22}
-                                                onClick={() => {
-                                                  const target = currentVocab[Math.floor(Math.random() * currentVocab.length)];
-                                                  const others = currentVocab.filter(v => v.id !== target.id).sort(() => Math.random() - 0.5).slice(0, 3);
-                                                  const options = [{ text: target.translation, isCorrect: true }, ...others.map(o => ({ text: o.translation, isCorrect: false }))].sort(() => Math.random() - 0.5);
-                                                  setOkeyTarget(target);
-                                                  setOkeyOptions(options);
-                                                  setOkeyStatus('quiz');
-                                                }}
-                                                className="w-10 h-14 bg-[#fefce8] rounded-xl border-b-[4px] border-neutral-300 flex flex-col items-center justify-center text-neutral-900 relative z-10 active:scale-95 transition-all hover:-translate-y-1 shadow-2xl disabled:opacity-50"
-                                              >
-                                                <span className="text-[10px] font-black opacity-40 select-none tracking-widest leading-none">101</span>
-                                                <div className="absolute -top-6 left-1/2 -translate-x-1/2 bg-amber-500 px-1.5 py-0.5 rounded-md text-[8px] font-black text-black shadow-xl">{okeyCenterCount}</div>
-                                              </button>
-                                            </div>
-
-                                            {/* Indicator (Gösterge) */}
-                                            <div className="relative">
-                                              <div className="w-10 h-14 bg-[#fefce8] rounded-xl border-b-[2px] border-neutral-300 flex items-center justify-center relative z-20 shadow-2xl overflow-hidden">
-                                                 <span className={`text-xl font-black ${okeyIndicator?.color}`}>{okeyIndicator?.value}</span>
-                                              </div>
-                                            </div>
-                                          </div>
-                                          
-                                          {/* Turn Message */}
-                                          <div className={`px-4 py-1.5 rounded-full transition-all border whitespace-nowrap ${okeyTurn === 0 ? 'bg-amber-500 text-black border-white shadow-[0_0_20px_rgba(245,158,11,0.5)]' : 'bg-black/60 text-white/40 border-white/10'}`}>
-                                             <span className="text-[8px] font-black uppercase tracking-[0.2em]">{okeyTurn === 0 ? 'HAMLE SIRASI SİZDE' : 'SIRANI BEKLE'}</span>
-                                          </div>
-                                       </div>
-
-                                       <AnimatePresence>
-                                          {okeyStatus === 'quiz' && okeyTarget && (
-                                            <motion.div 
-                                              initial={{ opacity: 0, scale: 0.9 }}
-                                              animate={{ opacity: 1, scale: 1 }}
-                                              exit={{ opacity: 0, scale: 0.9 }}
-                                              className="absolute z-50 bg-white p-4 md:p-6 rounded-[2rem] shadow-2xl flex flex-col items-center max-w-[280px] text-center border-4 border-amber-500"
-                                            >
-                                              <span className="text-amber-600 font-black text-[10px] uppercase tracking-widest mb-1">TAŞ ÇEKMEK İÇİN:</span>
-                                              <h4 className="text-xl font-black uppercase text-neutral-900 mb-4">{okeyTarget.word}</h4>
-                                              <div className="grid grid-cols-2 gap-2 w-full">
-                                                {okeyOptions.map((opt, i) => (
-                                                  <button
-                                                    key={i}
-                                                    onClick={() => {
-                                                      if (opt.isCorrect) {
-                                                        const colors = ['text-neutral-900', 'text-red-500', 'text-blue-500', 'text-amber-500'];
-                                                        const drawnTile = { value: Math.floor(Math.random() * 13) + 1, color: colors[Math.floor(Math.random() * colors.length)] };
-                                                        setOkeyRack(prev => [...prev, drawnTile]);
-                                                        setRecentlyDrawnTile(okeyRack.length);
-                                                        setOkeyCenterCount(prev => Math.max(0, prev - 1));
-                                                        setOkeyStatus('waiting');
-                                                        setMatchingScore(prev => prev + 50);
-                                                        confetti({ particleCount: 20, colors: ['#10b981'] });
-                                                      } else {
-                                                        setCelebration({ text: "Yanlış Cevap!", visible: true });
-                                                        setTimeout(() => setCelebration({ text: "", visible: false }), 2000);
-                                                        setOkeyStatus('waiting');
-                                                      }
-                                                    }}
-                                                    className="bg-neutral-100 hover:bg-neutral-200 p-2 rounded-xl text-neutral-700 font-bold text-[10px] uppercase transition-all"
-                                                  >
-                                                    {opt.text}
-                                                  </button>
-                                                ))}
-                                              </div>
-                                            </motion.div>
-                                          )}
-                                       </AnimatePresence>
-
-                                       {/* USER DISCARD PILE */}
-                                       {okeyDiscards[0].length > 0 && (
-                                         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-10 h-14 bg-[#fefce8] rounded-xl border-b-[3px] border-neutral-300 flex items-center justify-center shadow-2xl animate-in zoom-in duration-500 ring-4 ring-black/20">
-                                           <span className={`text-xl font-black ${okeyDiscards[0][okeyDiscards[0].length-1].color}`}>{okeyDiscards[0][okeyDiscards[0].length-1].value}</span>
-                                         </div>
-                                       )}
-                                  </div>
-
-                                  {/* RACK & CONTROLS SECTION - FIXED AT BOTTOM */}
-                                  <div className="shrink-0 bg-[#4e342e] p-2 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:p-4 md:pb-[max(1.5rem,env(safe-area-inset-bottom))] border-t-4 border-[#3e2723] shadow-[0_-10px_40px_rgba(0,0,0,0.5)] z-20">
-                                     <div className="max-w-5xl mx-auto space-y-3 md:space-y-4">
-                                        {/* Sort & Action Controls */}
-                                        <div className="flex items-center justify-between pb-2 border-b border-white/5">
-                                           <div className="flex gap-2">
-                                              <button onClick={sortOkeySequences} className="px-3 py-1.5 rounded-xl bg-blue-600/20 text-blue-400 border border-blue-500/30 text-[9px] font-black uppercase tracking-widest hover:bg-blue-600 hover:text-white transition-all active:scale-95">123 SIRALA</button>
-                                              <button onClick={sortOkeyPairs} className="px-3 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 text-[9px] font-black uppercase tracking-widest hover:bg-emerald-600 hover:text-white transition-all active:scale-95">ÇİFT SIRALA</button>
-                                           </div>
-                                           
-                                           <div className="flex gap-3">
-                                              <button 
-                                                disabled={okeyTurn !== 0 || okeyStatus !== 'waiting' || okeyRack.length < 22}
-                                                onClick={() => {
-                                                  const newRack = [...okeyRack];
-                                                  const thrownTile = newRack.pop();
-                                                  setOkeyRack(newRack);
-                                                  setRecentlyDrawnTile(null);
-                                                  setOkeyDiscards(prev => {
-                                                    const next = [...prev];
-                                                    next[0] = [...next[0], thrownTile];
-                                                    return next;
-                                                  });
-                                                  setOkeyTurn(1);
-                                                  setOkeyTimeLeft(30);
-                                                }}
-                                                className="bg-red-600 text-white px-6 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest shadow-lg active:scale-95 transition-all disabled:opacity-30 border-b-4 border-red-800"
-                                              >
-                                                TAŞI AT
-                                              </button>
-                                              <button 
-                                                disabled={okeyTurn !== 0 || okeyStatus !== 'waiting'}
-                                                onClick={() => {
-                                                  const perler = checkOkeySets(okeyRack);
-                                                  if (perler.length > 0) {
-                                                    const score = calculateOkeyScore(perler);
-                                                    if (score >= 101 || okeyOpenedSets.length > 0) {
-                                                      const setFlattened = perler.flat();
-                                                      let newRack = [...okeyRack];
-                                                      setFlattened.forEach(target => {
-                                                        const idx = newRack.findIndex(t => t.value === target.value && t.color === target.color);
-                                                        if (idx > -1) newRack.splice(idx, 1);
-                                                      });
-                                                      setOkeyRack(newRack);
-                                                      setOkeyOpenedSets(prev => [...prev, ...perler]);
-                                                      setMatchingScore(prev => prev + 250);
-                                                      confetti({ particleCount: 60, spread: 80, origin: { y: 0.8 }, colors: ['#10b981', '#f59e0b', '#ffffff'] });
-                                                    } else {
-                                                      setCelebration({ text: "101 Puan Lazım!", visible: true });
-                                                      setTimeout(() => setCelebration({ text: "", visible: false }), 2000);
-                                                    }
-                                                  }
-                                                }}
-                                                className="bg-emerald-600 text-white px-6 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest shadow-lg active:scale-95 transition-all disabled:opacity-30 border-b-4 border-emerald-800"
-                                              >
-                                                101 AÇ / EKLE
-                                              </button>
-                                           </div>
-                                        </div>
-
-                                        {/* Rack Grid */}
-                                        <div className="flex flex-col space-y-2">
-                                          {/* Opened Sets Area (Minimal) */}
-                                          {okeyOpenedSets.length > 0 && (
-                                            <div className="flex gap-2 overflow-x-auto no-scrollbar">
-                                               {okeyOpenedSets.map((set, si) => (
-                                                 <div key={si} className="flex -space-x-1 shrink-0 bg-black/20 p-1 rounded-lg">
-                                                   {set.map((t, ti) => (
-                                                     <div key={ti} className="w-4 h-6 bg-[#fefce8] rounded flex items-center justify-center shadow-md border-b-[2px] border-neutral-300">
-                                                       <span className={`text-[10px] font-black ${t.color}`}>{t.value}</span>
-                                                     </div>
-                                                   ))}
-                                                 </div>
-                                               ))}
-                                               <div className="ml-auto bg-emerald-900/60 px-3 py-1 rounded-lg border border-emerald-500/30">
-                                                 <span className="text-[8px] font-black text-emerald-400">PUAN: {calculateOkeyScore(okeyOpenedSets)}</span>
-                                               </div>
-                                            </div>
-                                          )}
-
-                                          {/* User Tiles Rack */}
-                                          <div className="flex-1 p-2 bg-[#3e2723] rounded-lg border-t border-[#5d4037] shadow-inner min-h-[7rem] flex items-center justify-center">
-                                            <Reorder.Group 
-                                              axis="x" 
-                                              values={okeyRack} 
-                                              onReorder={setOkeyRack} 
-                                              className="grid grid-cols-11 grid-rows-2 gap-1 w-full"
-                                            >
-                                              {okeyRack.map((tile: any) => {
-                                                const perler = checkOkeySets(okeyRack);
-                                                const isPartOfSet = perler.some((set: any) => set.some((t: any) => t.id === tile.id));
-                                                return (
-                                                  <Reorder.Item key={tile.id} value={tile} className="cursor-grab active:cursor-grabbing w-full">
-                                                    <div className={`w-full aspect-[1/1.5] rounded-sm shadow-[0_2px_0_rgba(0,0,0,0.4)] flex flex-col items-center justify-center border-t border-white/30 border-b-2 border-r border-l border-[#b5a687] transition-all relative ${isPartOfSet ? 'bg-blue-50' : 'bg-[#fffefb]'}`}>
-                                                      <span className={`text-[8px] sm:text-[10px] md:text-sm font-black drop-shadow-sm ${tile.color}`}>{tile.value}</span>
-                                                      {isPartOfSet && <div className="absolute top-0.5 right-0.5 w-1 h-1 bg-blue-600 rounded-full shadow-sm" />}
-                                                    </div>
-                                                  </Reorder.Item>
-                                                );
-                                              })}
-                                            </Reorder.Group>
-                                          </div>
-                                        </div>
-                                     </div>
+                                    <button 
+                                      onClick={() => {
+                                        const current = currentVocab[currentCardIndex % currentVocab.length];
+                                        const parts = current.word.split('');
+                                        const resetShuffled = [...shuffledVocab];
+                                        resetShuffled[currentCardIndex % currentVocab.length] = { 
+                                          userWord: '', 
+                                          usedIndices: [], 
+                                          scrambled: [...parts].sort(() => Math.random() - 0.5),
+                                          isSentence: false
+                                        };
+                                        setShuffledVocab(resetShuffled);
+                                      }}
+                                      className="text-[10px] uppercase font-black tracking-widest text-neutral-400 hover:text-neutral-900 transition-all flex items-center space-x-2 cursor-pointer pt-4"
+                                    >
+                                      <RefreshCw className="w-3 h-3" />
+                                      <span>Sıfırla</span>
+                                    </button>
                                   </div>
                                 </div>
                               )}
 
-
-                              {/* 6. VOCABULARY BATAK */}
+                              {/* 5. VOCABULARY BATAK */}
                               {gameType === 'batak' && (
-                                <div className="fixed inset-0 z-[100] bg-emerald-900 flex flex-col animate-in fade-in zoom-in duration-300 overflow-hidden">
+                                <div className="flex flex-col space-y-6 py-4 w-full max-w-xl mx-auto rounded-3xl overflow-hidden bg-gradient-to-br from-emerald-950 via-emerald-900 to-[#022c22] border border-emerald-800 text-white relative shadow-2xl p-6 select-none">
                                    {/* Table Cloth Background Texture */}
                                    <div className="absolute inset-0 opacity-[0.03] pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/felt.png')]" />
-                                   
-                                   {/* Header */}
-                                   <div className="flex items-center justify-between px-6 py-4 border-b border-white/5 bg-black/40 backdrop-blur-md z-10">
-                                      <button 
-                                        onClick={() => { setGameType(null); setShowGames(false); }}
-                                        className="p-2 bg-white/5 hover:bg-white/10 rounded-xl transition-all"
-                                      >
-                                        <ArrowLeft className="w-5 h-5 text-white" />
-                                      </button>
-                                      <div className="flex flex-col items-center">
-                                        <span className="text-[8px] font-black uppercase tracking-[0.25em] text-emerald-400 mb-0.5">PRO BATAK MASASI</span>
-                                        <span className="text-white font-black text-xs">SKOR: {batakScores.user}</span>
+
+                                   {/* Batak Header */}
+                                   <div className="flex items-center justify-between pb-4 border-b border-white/10 z-10">
+                                      <div className="flex flex-col">
+                                        <span className="text-[10px] font-black uppercase tracking-[0.25em] text-emerald-400 mb-0.5">PRO BATAK MASASI</span>
+                                        <div className="flex items-center space-x-2">
+                                          <span className="text-white font-black text-sm">SKOR: {batakScores.user}</span>
+                                        </div>
                                       </div>
-                                      <div className="text-white/40 font-black text-[10px]">EL: {14 - batakHand.length}/13</div>
+                                      <div className="text-emerald-400 font-mono font-black text-[10px]">EL: {14 - batakHand.length}/13</div>
                                    </div>
 
-                                   <div className="flex-1 relative flex flex-col items-center justify-center p-4">
+                                   <div className="relative flex flex-col items-center justify-center py-6 min-h-[300px]">
                                       {/* The Table */}
-                                   <div className="aspect-square w-full max-w-[320px] mx-auto bg-emerald-800 rounded-full border-[12px] border-emerald-900 shadow-2xl relative flex items-center justify-center p-12">
-                                      <div className="absolute inset-0 bg-[radial-gradient(circle,rgba(255,255,255,0.1)_0%,transparent_70%)]" />
-                                      
-                                      {/* Players Positions */}
-                                      <div className="absolute -top-10 left-1/2 -translate-x-1/2 text-white font-black text-[10px] uppercase bg-black/20 px-3 py-1 rounded-full border border-white/10">Bot 2</div>
-                                      <div className="absolute top-1/2 -left-12 -translate-y-1/2 -rotate-90 text-white font-black text-[10px] uppercase bg-black/20 px-3 py-1 rounded-full border border-white/10">Bot 1</div>
-                                      <div className="absolute top-1/2 -right-12 -translate-y-1/2 rotate-90 text-white font-black text-[10px] uppercase bg-black/20 px-3 py-1 rounded-full border border-white/10">Bot 3</div>
-                                      <div className="absolute -bottom-10 left-1/2 -translate-x-1/2 text-white font-black text-[10px] uppercase bg-emerald-500 px-3 py-1 rounded-full border border-white/20 animate-pulse">Sıra Sende</div>
+                                      <div className="aspect-square w-full max-w-[260px] mx-auto bg-emerald-800/85 rounded-full border-[8px] border-emerald-950/80 shadow-xl relative flex items-center justify-center p-8">
+                                         <div className="absolute inset-0 bg-[radial-gradient(circle,rgba(255,255,255,0.1)_0%,transparent_70%)]" />
+                                         
+                                         {/* Players Positions */}
+                                         <div className="absolute -top-10 left-1/2 -translate-x-1/2 text-white font-black text-[9px] uppercase bg-black/40 px-2 py-0.5 rounded-full border border-white/10">Bot 2</div>
+                                         <div className="absolute top-1/2 -left-12 -translate-y-1/2 -rotate-90 text-white font-black text-[9px] uppercase bg-black/40 px-2 py-0.5 rounded-full border border-white/10">Bot 1</div>
+                                         <div className="absolute top-1/2 -right-12 -translate-y-1/2 rotate-90 text-white font-black text-[9px] uppercase bg-black/40 px-2 py-0.5 rounded-full border border-white/10">Bot 3</div>
+                                         <div className="absolute -bottom-10 left-1/2 -translate-x-1/2 text-white font-black text-[9px] uppercase bg-emerald-600 px-2.5 py-0.5 rounded-full border border-white/20 animate-pulse">Sıra Sende</div>
 
+                                         <AnimatePresence>
+                                           {batakTable.map((card, i) => {
+                                             const isUser = card.player === 0 || !card.player;
+                                             const posStyle = card.player === 1 ? 'left-3' : card.player === 2 ? 'top-3' : card.player === 3 ? 'right-3' : 'bottom-3';
+                                             return (
+                                               <motion.div 
+                                                 key={i}
+                                                 initial={{ scale: 0, opacity: 0 }}
+                                                 animate={{ scale: 1, opacity: 1, rotate: (card.player || 0) * 90 }}
+                                                 className={`w-11 h-15 bg-white rounded-lg shadow-lg border border-neutral-200 flex flex-col items-center justify-between p-1.5 absolute ${posStyle}`}
+                                               >
+                                                 <span className={`text-[10px] font-black ${['♥','♦'].includes(card.suit) ? 'text-red-500' : 'text-neutral-900'}`}>{card.suit}</span>
+                                                 <span className="text-sm font-black text-neutral-900">{card.value}</span>
+                                               </motion.div>
+                                             );
+                                           })}
+                                         </AnimatePresence>
+                                         {batakTable.length === 0 && <span className="text-emerald-400/40 font-black uppercase text-[9px] tracking-widest text-center">Batak Masası<br/>Koz: {batakKoz}</span>}
+                                      </div>
+
+                                      {/* Gating Quiz */}
                                       <AnimatePresence>
-                                        {batakTable.map((card, i) => {
-                                          const isUser = card.player === 0 || !card.player;
-                                          const posStyle = card.player === 1 ? 'left-4' : card.player === 2 ? 'top-4' : card.player === 3 ? 'right-4' : 'bottom-4';
-                                          return (
-                                            <motion.div 
-                                              key={i}
-                                              initial={{ scale: 0, opacity: 0 }}
-                                              animate={{ scale: 1, opacity: 1, rotate: (card.player || 0) * 90 }}
-                                              className={`w-12 h-16 md:w-16 md:h-24 bg-white rounded-lg shadow-xl border border-neutral-200 flex flex-col items-center justify-between p-2 absolute ${posStyle}`}
-                                            >
-                                              <span className={`text-[10px] md:text-xs font-black ${['♥','♦'].includes(card.suit) ? 'text-red-500' : 'text-neutral-900'}`}>{card.suit}</span>
-                                              <span className="text-xs md:text-base font-black text-neutral-900">{card.value}</span>
-                                            </motion.div>
-                                          );
-                                        })}
+                                         {batakStatus === 'quiz' && batakTarget && (
+                                           <motion.div 
+                                             initial={{ opacity: 0, scale: 0.95 }}
+                                             animate={{ opacity: 1, scale: 1 }}
+                                             exit={{ opacity: 0, scale: 0.95 }}
+                                             className="absolute z-50 bg-white p-4 rounded-2xl shadow-2xl border-4 border-emerald-500 space-y-3 max-w-[90%]"
+                                           >
+                                             <div className="text-center">
+                                               <p className="text-[10px] font-black text-emerald-600 uppercase">Kart Atmak İçin Anlamını Seç:</p>
+                                               <h5 className="font-extrabold text-[#111827] uppercase text-sm">{batakTarget.word}</h5>
+                                             </div>
+                                             <div className="grid grid-cols-2 gap-2">
+                                               {batakOptions.map((opt, i) => (
+                                                 <button 
+                                                   key={i}
+                                                   onClick={() => {
+                                                     if (opt.isCorrect) {
+                                                       setBatakStatus('playing');
+                                                       confetti({ particleCount: 15, colors: ['#10b981'] });
+                                                     } else {
+                                                       setBatakStatus('waiting');
+                                                       setBatakTarget(null);
+                                                       setCelebration({ text: "Yanlış Hamle!", visible: true });
+                                                       setTimeout(() => setCelebration({ text: "", visible: false }), 2000);
+                                                     }
+                                                   }}
+                                                   className="p-2.5 bg-neutral-50 rounded-xl font-bold text-[10px] uppercase border border-neutral-200 hover:border-emerald-500 text-neutral-900 hover:bg-emerald-50 transition-all cursor-pointer"
+                                                 >
+                                                   {opt.text}
+                                                 </button>
+                                               ))}
+                                             </div>
+                                           </motion.div>
+                                         )}
                                       </AnimatePresence>
-                                      {batakTable.length === 0 && <span className="text-emerald-400/30 font-black uppercase text-[10px] tracking-widest text-center">Batak Masası<br/>Koz: {batakKoz}</span>}
                                    </div>
 
-                                   <div className="flex justify-between items-center px-4">
+                                   {/* Score Footer */}
+                                   <div className="flex justify-between items-center px-2">
                                       <div className="flex space-x-4">
-                                         <div className="text-white">
-                                            <p className="text-[10px] font-black uppercase opacity-50">Sen</p>
-                                            <p className="text-lg font-black">{batakScores.user}</p>
+                                         <div>
+                                            <p className="text-[9px] font-black uppercase opacity-65">Sen</p>
+                                            <p className="text-md font-black">{batakScores.user}</p>
                                          </div>
-                                         <div className="text-white opacity-40">
-                                            <p className="text-[10px] font-black uppercase">Botlar</p>
-                                            <p className="text-lg font-black">{batakScores.ai1 + batakScores.ai2 + batakScores.ai3}</p>
+                                         <span className="opacity-30 border-l border-white/50 h-5 self-center" />
+                                         <div className="opacity-70">
+                                            <p className="text-[9px] font-black uppercase">Botlar</p>
+                                            <p className="text-md font-black">{batakScores.ai1 + batakScores.ai2 + batakScores.ai3}</p>
                                          </div>
-                                      </div>
-                                      <div className="text-emerald-400 font-black text-[10px] uppercase bg-black/20 px-3 py-1 rounded-full">
-                                         El: {14 - batakHand.length}/13
                                       </div>
                                    </div>
-
-                                   {/* Gating Quiz */}
-                                   <AnimatePresence>
-                                      {batakStatus === 'quiz' && batakTarget && (
-                                        <motion.div 
-                                          initial={{ opacity: 0, scale: 0.95 }}
-                                          animate={{ opacity: 1, scale: 1 }}
-                                          exit={{ opacity: 0, scale: 0.95 }}
-                                          className="absolute z-50 bg-white p-4 md:p-6 rounded-[2rem] shadow-2xl border-4 border-emerald-500 space-y-4 max-w-[90vw]"
-                                        >
-                                          <div className="text-center">
-                                            <p className="text-[10px] font-black text-emerald-600 uppercase">Kart Atmak İçin Anlamını Seç:</p>
-                                            <h5 className="font-black text-neutral-900 uppercase">{batakTarget.word}</h5>
-                                          </div>
-                                          <div className="grid grid-cols-2 gap-2">
-                                            {batakOptions.map((opt, i) => (
-                                              <button 
-                                                key={i}
-                                                onClick={() => {
-                                                  if (opt.isCorrect) {
-                                                    setBatakStatus('playing');
-                                                    confetti({ particleCount: 15, colors: ['#10b981'] });
-                                                  } else {
-                                                    setBatakStatus('waiting');
-                                                    setBatakTarget(null);
-                                                    setCelebration({ text: "Yanlış Hamle!", visible: true });
-                                                    setTimeout(() => setCelebration({ text: "", visible: false }), 2000);
-                                                  }
-                                                }}
-                                                className="p-3 bg-neutral-50 rounded-xl font-bold text-[10px] uppercase border border-neutral-200 hover:border-emerald-500 transition-all"
-                                              >
-                                                {opt.text}
-                                              </button>
-                                            ))}
-                                          </div>
-                                        </motion.div>
-                                      )}
-                                   </AnimatePresence>
 
                                    {/* The Hand */}
-                                   <div className="flex flex-wrap justify-center gap-1 mt-auto pb-[max(1.5rem,env(safe-area-inset-bottom))] px-2">
+                                   <div className="flex flex-wrap justify-center gap-1.5 pt-4 border-t border-white/10">
                                       {batakHand.map((card, i) => (
                                         <motion.button 
                                           key={i}
-                                          whileHover={{ y: -15, scale: 1.1 }}
+                                          whileHover={{ y: -8, scale: 1.05 }}
                                           onClick={() => {
                                             if (batakStatus === 'playing') {
                                               setBatakTable([...batakTable, card]);
@@ -4606,22 +6946,34 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
                                               setBatakStatus('quiz');
                                             }
                                           }}
-                                          className={`w-11 h-16 md:w-16 md:h-24 bg-white rounded-lg shadow-md border flex flex-col items-center justify-between p-1.5 transition-all ${
-                                            batakStatus === 'playing' ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-neutral-200'
+                                          className={`w-10 h-15 bg-white rounded-lg shadow-md border flex flex-col items-center justify-between p-1.5 transition-all text-neutral-900 cursor-pointer ${
+                                            batakStatus === 'playing' ? 'border-emerald-500 ring-4 ring-emerald-500/30' : 'border-neutral-200'
                                           }`}
                                         >
-                                          <span className={`text-[8px] md:text-[10px] font-black ${['♥','♦'].includes(card.suit) ? 'text-red-500' : 'text-neutral-900'}`}>{card.suit}</span>
-                                          <span className="text-sm md:text-lg font-black text-neutral-900">{card.value}</span>
-                                          <span className={`text-[8px] md:text-[10px] font-black self-end ${['♥','♦'].includes(card.suit) ? 'text-red-500' : 'text-neutral-900'}`}>{card.suit}</span>
+                                          <span className={`text-[9px] font-black ${['♥','♦'].includes(card.suit) ? 'text-red-500' : 'text-neutral-900'}`}>{card.suit}</span>
+                                          <span className="text-sm font-black">{card.value}</span>
                                         </motion.button>
                                       ))}
-                                   </div>
-                                </div>
-                              </div>
-                              )}
-                            </div>
-                          );
-                        })()}
+                                    </div>
+                                 </div>
+                               )}
+
+                               {gameType === 'slideshow' && (
+                                 <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-1 overflow-hidden h-full flex flex-col relative min-h-[500px]">
+                                   <LessonSlideshow 
+                                     courseId={course.id}
+                                     lessonId={currentLesson.id}
+                                     lessonTitle={currentLesson.title}
+                                     lessonContent={currentLesson.content || ""}
+                                     isAdmin={isAdmin}
+                                     onClose={() => setGameType(null)}
+                                     testId={selectedTestId || undefined}
+                                   />
+                                 </div>
+                               )}
+                             </div>
+                           );
+                         })()}
                       </div>
                     )}
                   </div>

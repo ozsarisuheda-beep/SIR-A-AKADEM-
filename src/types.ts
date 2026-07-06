@@ -6,7 +6,7 @@ export interface UserProfile {
   hasAiAccess?: boolean;
   hasSocialAiAccess?: boolean;
   hasLiveAudioAccess?: boolean;
-  hasKidsWorkshopAccess?: boolean;
+  hasAiStoryAccess?: boolean;
   colorPalette?: string;
 }
 
@@ -16,6 +16,14 @@ export interface Course {
   description: string;
   createdAt: string;
   isPublic?: boolean;
+}
+
+export interface LessonSlide {
+  id: string;
+  title: string;
+  bullets: string[];
+  imagePrompt: string;
+  imageUrl?: string;
 }
 
 export interface Lesson {
@@ -31,6 +39,12 @@ export interface Lesson {
   storyTranslation?: string;
   order: number;
   isPublic?: boolean;
+  slides?: LessonSlide[];
+  isShortcut?: boolean;
+  shortcutTo?: {
+    courseId: string;
+    lessonId: string;
+  };
 }
 
 export interface Test {
@@ -41,6 +55,11 @@ export interface Test {
   order: number;
   isAI?: boolean;
   createdBy?: string;
+  isSummary?: boolean;
+  isSlideshow?: boolean;
+  slides?: any[];
+  isBranchExam?: boolean;
+  questions?: Question[];
 }
 
 export interface Flashcard {
@@ -74,6 +93,9 @@ export interface Question {
   createdAt?: string;
   isAI?: boolean;
   createdBy?: string;
+  isSummary?: boolean;
+  summaryTip?: string;
+  userWrongAnswer?: number;
 }
 
 export interface Vocabulary {
@@ -85,6 +107,9 @@ export interface Vocabulary {
   example?: string;
   category?: string;
   order: number;
+  isPersonal?: boolean;
+  notebookId?: string;
+  notebookName?: string;
 }
 
 export interface GlobalVocabulary {
@@ -98,6 +123,8 @@ export interface GlobalVocabulary {
   showInTests?: boolean;
   courseId?: string;
   lessonId?: string;
+  notebookId?: string;
+  notebookName?: string;
 }
 
 export interface UserAccess {
@@ -148,6 +175,7 @@ export interface ChatMessage {
   modelId?: string | null;
   imageUrl?: string | null;
   imageUrls?: string[] | null;
+  isVirtual?: boolean;
 }
 
 export interface AppNotification {

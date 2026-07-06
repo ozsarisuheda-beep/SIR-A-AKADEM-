@@ -1,18 +1,20 @@
 // Version: 1.2.0 - Gemini 3 Only
 export const UPLOADER_MODELS = [
   { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash', desc: 'Süper Zeka & En Yeni' },
-  { id: 'gemini-3-flash-preview-1500', name: 'Gemini 3 Flash Preview', desc: 'Deneysel Sürüm (1500 İstek)' },
   { id: 'gemini-3.1-pro-preview', name: 'Gemini 3.1 Pro', desc: 'Maksimum Zeka (Karmaşık Konular)' },
   { id: 'gemini-3.1-flash-preview', name: 'Gemini 3.1 Flash', desc: 'Süper Hızlı & Modern Zeka' },
   { id: 'gemini-3.1-flash-lite', name: 'Gemini 3.1 Flash Lite', desc: 'Minimalist & Ekonomik Zeka' },
-  { id: 'gemini-2.0-flash-exp', name: 'Gemini 2.0 Flash', desc: 'Ekstra Hızlı & Deneysel Zeka' },
+  { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', desc: 'Gelişmiş Zeka & Kota Dostu' },
+  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', desc: 'Hızlı Zeka (Yedek)' },
+  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', desc: 'Yüksek Zeka (Yedek)' },
+  { id: 'gemini-3.1-flash-image', name: 'Nanobana 2', desc: 'Akademisyen Tasarımcı & Slayt Çizeri' }
 ];
 
 export const EXAM_TYPES = [
   { id: 'Genel', name: 'Genel / Akademik', desc: 'Standart zorluk ve format' },
   { id: 'KPSS', name: 'KPSS', desc: 'Kamu Personel Seçme Sınavı formatı' },
-  { id: 'MİSYON', name: 'MİSYON Koruma', desc: 'Emniyet Misyon Koruma formatı' },
-  { id: 'MİSYON-ING', name: 'Misyon Koruma İngilizce', desc: 'Misyon Koruma İngilizce Testi' },
+  { id: 'MİSYON-MEMUR', name: 'Misyon Koruma (Memur)', desc: 'Misyon Koruma Polis Memuru formatı (Yabancı Dil Dahil)' },
+  { id: 'MİSYON-AMIR', name: 'Misyon Koruma (Amir)', desc: 'Misyon Koruma Komiser/Amir formatı (Yabancı Dil Dahil)' },
   { id: 'PAEM', name: 'PAEM / Komiserlik', desc: 'Polis amirliği ve rütbe geçiş formatı' },
   { id: 'YDS', name: 'YDS / YÖKDİL', desc: 'Akademik yabancı dil formatı' },
   { id: 'YDT', name: 'YDT', desc: 'YKS Dil sınavı formatı' },

@@ -1,0 +1,129 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <!-- Background Gradient -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1A3B7E" />
+      <stop offset="50%" stop-color="#0E2356" />
+      <stop offset="100%" stop-color="#040D24" />
+    </linearGradient>
+    
+    <linearGradient id="goldText" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF8D6" />
+      <stop offset="50%" stop-color="#FFCA28" />
+      <stop offset="100%" stop-color="#F57C00" />
+    </linearGradient>
+
+    <linearGradient id="redRibbon" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FF4B4B" />
+      <stop offset="50%" stop-color="#D32F2F" />
+      <stop offset="100%" stop-color="#9A0007" />
+    </linearGradient>
+    
+    <linearGradient id="bottomGold" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F57C00" stop-opacity="0" />
+      <stop offset="50%" stop-color="#FFCA28" stop-opacity="0.8" />
+      <stop offset="100%" stop-color="#F57C00" stop-opacity="0" />
+    </linearGradient>
+
+    <filter id="shadowHeavy">
+      <feDropShadow dx="0" dy="6" stdDeviation="5" flood-color="#000000" flood-opacity="0.9" />
+    </filter>
+
+    <filter id="shadowMedium">
+      <feDropShadow dx="0" dy="4" stdDeviation="3" flood-color="#000000" flood-opacity="0.6" />
+    </filter>
+  </defs>
+
+  <!-- Full Bleed Square Background -->
+  <rect width="512" height="512" fill="url(#bg)" />
+
+  <!-- Subtle star particles -->
+  <circle cx="90" cy="120" r="3" fill="#FFFFFF" opacity="0.8" />
+  <circle cx="410" cy="180" r="4" fill="#FFFFFF" opacity="0.6" />
+  <circle cx="60" cy="380" r="2.5" fill="#FFFFFF" opacity="0.7" />
+  <circle cx="450" cy="350" r="3.5" fill="#FFFFFF" opacity="0.5" />
+  <path d="M 400 90 L 402 95 L 407 97 L 402 99 L 400 104 L 398 99 L 393 97 L 398 95 Z" fill="#FFE066" opacity="0.9" />
+  <path d="M 120 300 L 122 305 L 127 307 L 122 309 L 120 314 L 118 309 L 113 307 L 118 305 Z" fill="#FFE066" opacity="0.9" />
+
+  <!-- A subtle global lighting effect in top center -->
+  <circle cx="256" cy="100" r="250" fill="#2E5BAE" opacity="0.4" filter="blur(80px)" />
+
+  <!-- Main "SIRÇA" Text -->
+  <text x="256" y="160" font-family="'Arial Black', 'Segoe UI Black', Roboto, Helvetica, Arial, sans-serif" font-size="120" font-weight="900" fill="#FFFFFF" text-anchor="middle" letter-spacing="-3" filter="url(#shadowHeavy)">SIRÇA</text>
+
+  <!-- "AKADEMİ" with surrounding lines -->
+  <line x1="110" y1="215" x2="175" y2="215" stroke="#FFCA28" stroke-width="4" stroke-linecap="round" filter="url(#shadowMedium)" />
+  <text x="256" y="235" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="44" font-weight="800" fill="url(#goldText)" text-anchor="middle" letter-spacing="4" filter="url(#shadowMedium)">AKADEMİ</text>
+  <line x1="337" y1="215" x2="402" y2="215" stroke="#FFCA28" stroke-width="4" stroke-linecap="round" filter="url(#shadowMedium)" />
+
+  <!-- Red PAEM Ribbon -->
+  <g transform="translate(256, 275)" filter="url(#shadowHeavy)">
+    <!-- Ribbon ends (left and right points) -->
+    <path d="M -200 40 L -240 70 L -200 100 L -140 100 L -140 40 Z" fill="#9A0007" />
+    <path d="M 200 40 L 240 70 L 200 100 L 140 100 L 140 40 Z" fill="#9A0007" />
+    <!-- Ribbon center -->
+    <path d="M -180 0 L 180 0 C 190 0 200 10 200 25 L 200 75 C 200 90 190 100 180 100 L -180 100 C -190 100 -200 90 -200 75 L -200 25 C -200 10 -190 0 -180 0 Z" fill="url(#redRibbon)" stroke="#FFD54F" stroke-width="3" />
+    <!-- Text -->
+    <text x="0" y="74" font-family="'Arial Black', 'Segoe UI Black', Roboto, Helvetica, Arial, sans-serif" font-size="80" font-weight="900" fill="url(#goldText)" stroke="#4A0000" stroke-width="1.5" text-anchor="middle" letter-spacing="1">PAEM</text>
+  </g>
+
+  <!-- Graduation Cap (Top Left Overlay) -->
+  <g transform="translate(15, -15) rotate(-15) scale(1.6)" filter="url(#shadowHeavy)">
+    <!-- Base -->
+    <path d="M30 45 L30 65 Q50 80 70 65 L70 45" fill="#1C273C" stroke="#0D1524" stroke-width="1.5" />
+    <!-- Top Board -->
+    <path d="M50 20 L95 35 L50 50 L5 35 Z" fill="#243045" stroke="#101825" stroke-width="2" />
+    <!-- Tassel -->
+    <path d="M50 35 L95 50 L95 75" fill="none" stroke="#FFC107" stroke-width="2.5" />
+    <circle cx="95" cy="78" r="4" fill="#FFC107" />
+  </g>
+
+  <!-- Globe / Earth (Top Right Overlay) -->
+  <g transform="translate(370, 0) scale(1.6)" filter="url(#shadowMedium)" opacity="0.8">
+    <circle cx="45" cy="45" r="30" fill="#2B6EE3" stroke="#5B9AFF" stroke-width="2" />
+    <path d="M30 19 A 20 28 0 0 0 60 45 A 20 28 0 0 0 30 71" fill="none" stroke="#8CB9FF" stroke-width="1.5" />
+    <path d="M45 15 L45 75" fill="none" stroke="#8CB9FF" stroke-width="1.5" />
+    <path d="M16 45 L74 45" fill="none" stroke="#8CB9FF" stroke-width="1.5" />
+  </g>
+
+  <!-- Target (Middle Left Overlay) -->
+  <g transform="translate(50, 240) scale(1.2)" filter="url(#shadowMedium)">
+    <circle cx="30" cy="30" r="25" fill="#D32F2F" stroke="#B71C1C" stroke-width="2" />
+    <circle cx="30" cy="30" r="15" fill="#FFFFFF" stroke="#B71C1C" stroke-width="2" />
+    <circle cx="30" cy="30" r="5" fill="#D32F2F" />
+    <path d="M 40 20 L 60 0 M 60 0 L 55 5 M 60 0 L 55 0" stroke="#757575" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- Left Shield (Bottom Left) -->
+  <g transform="translate(80, 395) scale(1.2)" filter="url(#shadowMedium)">
+    <path d="M -30 -30 L 0 -40 L 30 -30 L 30 0 Q 30 30 0 45 Q -30 30 -30 0 Z" fill="#2E7D32" stroke="#4CAF50" stroke-width="3" stroke-linejoin="round" />
+    <polygon points="0,-15 5,-5 15,-5 7,2 10,12 0,6 -10,12 -7,2 -15,-5 -5,-5" fill="#E0E0E0" />
+  </g>
+
+  <!-- Open Book (Bottom middle) -->
+  <g transform="translate(256, 395) scale(1.7)" filter="url(#shadowMedium)">
+    <!-- Left page -->
+    <path d="M -40 -15 Q -20 -25 0 -10 L 0 20 Q -20 5 -40 15 Z" fill="#F0F4F8" stroke="#B0BEC5" stroke-width="2" stroke-linejoin="round"/>
+    <line x1="-30" y1="-3" x2="-10" y2="3" stroke="#CFD9E8" stroke-width="1.5" stroke-linecap="round"/>
+    <line x1="-30" y1="5" x2="-10" y2="11" stroke="#CFD9E8" stroke-width="1.5" stroke-linecap="round"/>
+    <!-- Right page -->
+    <path d="M 40 -15 Q 20 -25 0 -10 L 0 20 Q 20 5 40 15 Z" fill="#FFFFFF" stroke="#B0BEC5" stroke-width="2" stroke-linejoin="round"/>
+    <line x1="10" y1="3" x2="30" y2="-3" stroke="#E1E8F2" stroke-width="1.5" stroke-linecap="round"/>
+    <line x1="10" y1="11" x2="30" y2="5" stroke="#E1E8F2" stroke-width="1.5" stroke-linecap="round"/>
+  </g>
+
+  <!-- Right Clipboard (Bottom Right) -->
+  <g transform="translate(432, 395) scale(1.2)" filter="url(#shadowMedium)">
+    <rect x="-25" y="-30" width="50" height="65" rx="4" fill="#FFE0B2" stroke="#795548" stroke-width="2" />
+    <rect x="-10" y="-35" width="20" height="10" rx="2" fill="#E0E0E0" stroke="#795548" stroke-width="2" />
+    <path d="M -15 -5 L -5 5 L 15 -10" fill="none" stroke="#D32F2F" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M -15 15 L -5 25 L 15 10" fill="none" stroke="#D32F2F" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- Curved Bottom Gold Glow/Banner -->
+  <path d="M 0 490 Q 256 460 512 490 L 512 512 L 0 512 Z" fill="url(#bottomGold)" />
+
+  <!-- Bottom Text: KPSS • YDS • MİSYON -->
+  <text x="256" y="500" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="28" font-weight="900" fill="#FFE066" text-anchor="middle" letter-spacing="1.5" filter="url(#shadowHeavy)">KPSS • YDS • MİSYON</text>
+
+</svg>

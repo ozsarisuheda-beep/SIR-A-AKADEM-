@@ -6,8 +6,37 @@
     <meta name="theme-color" content="#000000" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="manifest" href="/manifest.json" />
+    <meta name="apple-mobile-web-app-title" content="Sırça Akademi" />
+    <meta name="application-name" content="Sırça Akademi" />
+    <meta name="msapplication-TileColor" content="#ffffff" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/pwa-192x192.png" />
+    <link rel="shortcut icon" href="/pwa-192x192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <title>SIRCA AKADEMI</title>
+    <script>
+      window.deferredPWAInstallPrompt = null;
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        window.deferredPWAInstallPrompt = e;
+        // Dispatch custom event to notify React components in real time
+        window.dispatchEvent(new CustomEvent('pwa-prompt-available', { detail: e }));
+      });
+
+      // Aggressively register service worker as soon as possible to make the browser eligible for WebAPK installation
+      if ('serviceWorker' in navigator && window.self === window.top) {
+        navigator.serviceWorker.register('/sw.js')
+          .then((reg) => {
+            console.log('[SW Aggressive] Service Worker registered:', reg);
+            // Force an update check to ensure freshness
+            reg.update().catch(err => console.log('[SW Aggressive] Update error:', err));
+          })
+          .catch((err) => {
+            console.warn('[SW Aggressive] Registration skipped/failed (expected in local dev mode):', err);
+          });
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

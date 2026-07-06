@@ -8,8 +8,9 @@ import { auth, db, googleProvider, OperationType, handleFirestoreError, isQuotaE
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { doc, getDoc, setDoc, onSnapshot, collection, query, where, getDocs, orderBy, collectionGroup, Timestamp, limit } from 'firebase/firestore';
 import { UserProfile, Course, Lesson, Question, AppNotification } from './types';
-import { BookOpen, Shield, LogOut, User as UserIcon, CheckCircle, XCircle, ChevronRight, ChevronLeft, Play, Plus, Trash2, Upload, Users, Settings, Puzzle } from 'lucide-react';
+import { BookOpen, Shield, LogOut, User as UserIcon, CheckCircle, XCircle, ChevronRight, ChevronLeft, Play, Plus, Trash2, Upload, Users, Settings, Puzzle, RefreshCw, FileText, Printer } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { handleBulkLessonExport, handleCompoundLessonExport } from './lib/exportUtils';
 
 // Components
 import Navbar from './components/Navbar';
@@ -19,6 +20,8 @@ import LessonView from './components/LessonView';
 import AuthScreen from './components/AuthScreen';
 import WrongAnswers from './components/WrongAnswers';
 import KidsWorkshop from './components/KidsWorkshop';
+import VisualWorkshop from './components/VisualWorkshop';
+import VocabWorkshop from './components/VocabWorkshop';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 
 export default function App() {
@@ -42,7 +45,7 @@ function AppContent() {
     }
     return Date.now();
   });
-  const [activeTab, setActiveTab] = useState<'courses' | 'admin' | 'wrong-answers' | 'kids-workshop'>(() => {
+  const [activeTab, setActiveTab] = useState<'courses' | 'admin' | 'wrong-answers' | 'kids-workshop' | 'visual-workshop' | 'vocab-workshop'>(() => {
     if (typeof localStorage !== 'undefined') {
       const saved = (localStorage.getItem('activeTab') as any);
       return saved || 'courses';
@@ -50,6 +53,128 @@ function AppContent() {
     return 'courses';
   });
 
+  const [isCourseDescExpanded, setIsCourseDescExpanded] = useState(false);
+
+  useEffect(() => {
+    if (userProfile && userProfile.role !== 'admin' && activeTab === 'visual-workshop') {
+      setActiveTab('courses');
+    }
+  }, [userProfile, activeTab]);
+
+  // Pull to Refresh state definitions for multi-device instant sync
+  const [startY, setStartY] = useState<number | null>(null);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  useEffect(() => {
+    const handleTouchStart = (e: TouchEvent) => {
+      // Do not allow pull to refresh if Sırça Test Player is active or body scroll is locked
+      if ((window as any).isSircaTestPlayerActive || document.body.style.overflow === 'hidden') {
+        setStartY(null);
+        return;
+      }
+      // Trigger only at the top of page scroll
+      if (window.scrollY === 0) {
+        setStartY(e.touches[0].clientY);
+      } else {
+        setStartY(null);
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if ((window as any).isSircaTestPlayerActive || document.body.style.overflow === 'hidden') {
+        return;
+      }
+      if (startY === null || isSyncing) return;
+      const currentY = e.touches[0].clientY;
+      const distance = currentY - startY;
+      
+      if (distance > 0) {
+        // Dragging downwards
+        setPullDistance(Math.min(distance * 0.4, 120)); // Soft resistance index
+      }
+    };
+
+    const handleTouchEnd = async () => {
+      if (startY === null || isSyncing) return;
+      
+      if (pullDistance > 75) {
+        setIsSyncing(true);
+        setPullDistance(80); // Keep loading bar pinned
+        
+        try {
+          const { clearLocalCacheButKeepAuth } = await import('./firebase');
+          clearLocalCacheButKeepAuth();
+          
+          const { getGlobalContentVersion } = await import('./firebase');
+          await getGlobalContentVersion(true); // Force parameter makes it check Firestore immediately
+          
+          setTimeout(() => {
+            window.location.reload();
+          }, 1000);
+        } catch (error) {
+          console.error("Manual refresh gesture error:", error);
+          setIsSyncing(false);
+          setPullDistance(0);
+        }
+      } else {
+        setPullDistance(0);
+      }
+      setStartY(null);
+    };
+
+    window.addEventListener('touchstart', handleTouchStart, { passive: true });
+    window.addEventListener('touchmove', handleTouchMove, { passive: true });
+    window.addEventListener('touchend', handleTouchEnd);
+
+    return () => {
+      window.removeEventListener('touchstart', handleTouchStart);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleTouchEnd);
+    };
+  }, [startY, pullDistance, isSyncing]);
+
+
+  // Auto check for updates on PWA when app gains focus or visibility state changes to visible
+  useEffect(() => {
+    const handleUpdateCheck = async () => {
+      if ('serviceWorker' in navigator) {
+        try {
+          const registration = await navigator.serviceWorker.ready;
+          if (registration) {
+            await registration.update();
+            console.log('[SW] Update check completed.');
+          }
+        } catch (err) {
+          console.warn('[SW update check failed]', err);
+        }
+      }
+    };
+
+    // Check once state loaded
+    handleUpdateCheck();
+
+    // Setup an interval to check every 15 minutes to guarantee background updates
+    const intervalId = setInterval(() => {
+      handleUpdateCheck();
+    }, 15 * 60 * 1000);
+
+    // Check when user switches back to tab or unlocks tablet
+    const visibilityHandler = () => {
+      if (document.visibilityState === 'visible') {
+        handleUpdateCheck();
+      }
+    };
+    
+    document.addEventListener('visibilitychange', visibilityHandler);
+    window.addEventListener('focus', handleUpdateCheck);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', visibilityHandler);
+      window.removeEventListener('focus', handleUpdateCheck);
+    };
+  }, []);
 
   useEffect(() => {
     if (userProfile?.colorPalette && userProfile.colorPalette !== currentThemeId) {
@@ -77,7 +202,7 @@ function AppContent() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
   useEffect(() => {
-    if (!user || isQuotaExceeded) return;
+    if (!user) return;
     const q = query(
       collection(db, 'notifications'),
       where('userId', '==', user.uid),
@@ -125,7 +250,18 @@ function AppContent() {
 
   useEffect(() => {
     if (selectedCourse) {
-      localStorage.setItem('selectedCourse', JSON.stringify(selectedCourse));
+      try {
+        localStorage.setItem('selectedCourse', JSON.stringify(selectedCourse));
+      } catch (e) {
+        console.warn('Failed to save selectedCourse to localStorage. Quota exceeded?', e);
+        try {
+          localStorage.setItem('selectedCourse', JSON.stringify({
+            id: selectedCourse.id,
+            title: selectedCourse.title,
+            description: selectedCourse.description
+          }));
+        } catch (e2) {}
+      }
     } else {
       localStorage.removeItem('selectedCourse');
     }
@@ -133,7 +269,21 @@ function AppContent() {
 
   useEffect(() => {
     if (selectedLesson) {
-      localStorage.setItem('selectedLesson', JSON.stringify(selectedLesson));
+      try {
+        localStorage.setItem('selectedLesson', JSON.stringify(selectedLesson));
+      } catch (e) {
+        console.warn('Failed to save selectedLesson to localStorage. Quota exceeded?', e);
+        try {
+          // Fallback to storing just the bare minimum to prevent quota issues if it's bloated with questions
+          localStorage.setItem('selectedLesson', JSON.stringify({
+            id: selectedLesson.id,
+            title: selectedLesson.title,
+            courseId: selectedLesson.courseId
+          }));
+        } catch (e2) {
+          console.warn('Even fallback save failed', e2);
+        }
+      }
     } else {
       localStorage.removeItem('selectedLesson');
     }
@@ -161,8 +311,8 @@ function AppContent() {
           setSelectedLesson(null);
         } else if (state.view === 'lesson') {
           // Stay in lesson
-        } else if (['admin', 'wrong-answers', 'graduation-wall'].includes(state.view)) {
-          setActiveTab(state.view);
+        } else if (['admin', 'wrong-answers', 'graduation-wall', 'visual-workshop'].includes(state.view)) {
+          setActiveTab(state.view as any);
           setSelectedLesson(null);
           setSelectedCourse(null);
         }
@@ -183,7 +333,7 @@ function AppContent() {
   }, [selectedLesson, selectedCourse, activeTab]);
 
   // NAVIGATION WRAPPERS
-  const navigateToTab = (tab: 'courses' | 'admin' | 'wrong-answers' | 'kids-workshop') => {
+  const navigateToTab = (tab: 'courses' | 'admin' | 'wrong-answers' | 'kids-workshop' | 'visual-workshop' | 'vocab-workshop') => {
     if (activeTab !== tab) {
       const depth = (window.history.state?.depth || 0) + 1;
       window.history.pushState({ depth, view: tab }, '');
@@ -199,6 +349,7 @@ function AppContent() {
     if (course) {
       window.history.pushState({ depth: (window.history.state?.depth || 0) + 1, view: 'course' }, '');
       setSelectedCourse(course);
+      setIsCourseDescExpanded(false);
     } else {
       setSelectedCourse(null);
       // Try to go back in history to keep it clean, but we've already updated state for reliability
@@ -430,6 +581,21 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans">
+      {/* Pull To Refresh Loader Visual Block */}
+      {pullDistance > 0 && (
+        <div 
+          style={{ height: `${pullDistance}px` }}
+          className="fixed top-0 left-0 right-0 z-[9999] bg-gradient-to-b from-amber-500/10 to-transparent flex items-center justify-center overflow-hidden transition-all duration-75 pointer-events-none"
+        >
+          <div className="bg-white border border-amber-200 shadow-2xl px-5 py-2.5 rounded-full flex items-center space-x-2.5 backdrop-blur-md">
+            <RefreshCw className={`w-3.5 h-3.5 text-amber-600 ${isSyncing ? 'animate-spin' : ''}`} style={{ transform: isSyncing ? undefined : `rotate(${pullDistance * 3.5}deg)` }} />
+            <span className="text-[9px] font-black text-neutral-800 uppercase tracking-widest leading-none select-none">
+              {isSyncing ? 'Sırça Önbelleği Eşitleniyor...' : 'Eşitlemek İçin Kaydır'}
+            </span>
+          </div>
+        </div>
+      )}
+
       <Navbar 
         userProfile={userProfile} 
         onLogout={handleLogout} 
@@ -492,7 +658,7 @@ function AppContent() {
       </AnimatePresence>
 
 
-      <main className={`flex-grow pt-24 pb-12 ${activeTab === 'admin' ? 'w-full px-0 md:px-6 lg:px-8' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8'}`}>
+      <main className={`flex-grow pt-24 pb-24 md:pb-12 ${activeTab === 'admin' ? 'w-full px-0 md:px-6 lg:px-8' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8'}`}>
         <AnimatePresence mode="wait">
           {activeTab === 'admin' && userProfile?.role === 'admin' ? (
             <motion.div
@@ -521,6 +687,25 @@ function AppContent() {
             >
               <KidsWorkshop userProfile={userProfile} onBack={() => navigateToTab('courses')} />
             </motion.div>
+          ) : activeTab === 'vocab-workshop' ? (
+            <motion.div
+              key="vocab-workshop"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+            >
+              <VocabWorkshop userProfile={userProfile} onBack={() => navigateToTab('courses')} />
+            </motion.div>
+          ) : (activeTab === 'visual-workshop' && userProfile?.role === 'admin') ? (
+            <motion.div
+              key="visual-workshop"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="w-full"
+            >
+              <VisualWorkshop userProfile={userProfile} />
+            </motion.div>
           ) : (
             <motion.div
               key="courses"
@@ -543,8 +728,22 @@ function AppContent() {
                   </div>
 
                   <div className="bg-white p-8 rounded-3xl shadow-sm border border-neutral-100">
-                    <h1 className="text-4xl font-bold tracking-tight mb-2">{selectedCourse.title}</h1>
-                    <p className="text-neutral-500 mb-8">{selectedCourse.description}</p>
+                    <h1 className="text-4xl font-bold tracking-tight mb-2 uppercase break-words">{selectedCourse.title}</h1>
+                    {selectedCourse.description && (
+                      <div className="mb-8 relative">
+                        <p className={`text-neutral-500 whitespace-pre-wrap leading-relaxed ${!isCourseDescExpanded ? 'line-clamp-2' : ''}`}>
+                          {selectedCourse.description}
+                        </p>
+                        {selectedCourse.description.length > 130 && (
+                          <button 
+                            onClick={() => setIsCourseDescExpanded(!isCourseDescExpanded)}
+                            className="text-indigo-600 hover:text-indigo-700 font-bold text-sm mt-2 flex items-center transition-all active:scale-95"
+                          >
+                            {isCourseDescExpanded ? 'Gizle' : 'Devamını gör'}
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <LessonList course={selectedCourse} onSelectLesson={navigateToLesson} userProfile={userProfile} />
                   </div>
                 </div>
@@ -576,6 +775,7 @@ function LessonList({ course, onSelectLesson, userProfile }: { course: Course, o
   });
   const [loading, setLoading] = useState(true);
   const [expandedLessons, setExpandedLessons] = useState<Record<string, boolean>>({});
+  const [exportingLessonId, setExportingLessonId] = useState<string | null>(null);
   const [userAccess, setUserAccess] = useState<Record<string, boolean>>(() => {
     if (typeof localStorage !== 'undefined' && userProfile) {
       const saved = localStorage.getItem(`cache_user_access_${userProfile.uid}`);
@@ -626,22 +826,33 @@ function LessonList({ course, onSelectLesson, userProfile }: { course: Course, o
       const globalLocalVersion = parseInt(localStorage.getItem(globalLocalVersionKey) || '0');
 
       const isCacheValid = !isAdmin && 
-                          cached && 
+                          localVersion > 0 &&
                           localVersion >= remoteVersion && 
                           globalLocalVersion >= globalRemoteVersion;
-
-      if (isCacheValid) {
-        setLoading(false);
-        return;
-      }
 
       setLoading(true);
       try {
         const q = query(collection(db, 'courses', course.id, 'lessons'), limit(300));
-        const snapshot = await getDocs(q);
+        
+        let snapshot;
+        const { getDocsFromCache, getDocsFromServer, getDocs } = await import('firebase/firestore');
+        try {
+            if (isCacheValid) {
+                try {
+                    snapshot = await getDocsFromCache(q);
+                    if (snapshot.empty) snapshot = await getDocsFromServer(q);
+                } catch (e) {
+                    snapshot = await getDocsFromServer(q);
+                }
+            } else {
+                snapshot = await getDocsFromServer(q);
+            }
+        } catch (e) {
+            snapshot = await getDocs(q); // ultimate fallback
+        }
+
         const fetchedLessons = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Lesson)).sort((a, b) => (a.order || 0) - (b.order || 0));
         setLessons(fetchedLessons);
-        localStorage.setItem(`cache_lessons_${course.id}`, JSON.stringify(fetchedLessons));
         
         // Sürümleri senkronize et
         if (remoteVersion > 0) localStorage.setItem(localVersionKey, remoteVersion.toString());
@@ -688,7 +899,13 @@ function LessonList({ course, onSelectLesson, userProfile }: { course: Course, o
                 transition={{ delay: idx * 0.05 }}
                 whileHover={{ x: 5, scale: 1.01 }}
                 whileTap={{ scale: 0.98 }}
-                onClick={() => onSelectLesson(lesson)}
+                onClick={(e) => {
+                  if (hasChildren) {
+                    toggleExpand(e, lesson.id);
+                  } else {
+                    onSelectLesson(lesson);
+                  }
+                }}
                 className={`w-full flex items-center justify-between p-6 rounded-[2rem] transition-all text-left group border shadow-sm hover:shadow-xl hover:shadow-neutral-200/50 cursor-pointer ${
                   depth === 0 && hasChildren 
                     ? `${theme.bg} border-transparent ${theme.textColor}` 
@@ -710,25 +927,32 @@ function LessonList({ course, onSelectLesson, userProfile }: { course: Course, o
                     <p className={`text-[10px] font-bold tracking-wide mt-0.5 uppercase ${
                       depth === 0 && hasChildren ? 'opacity-70' : 'text-neutral-400'
                     }`}>
-                      {hasChildren ? `${visibleLessons.filter(l => l.parentLessonId === lesson.id).length} Alt Konu` : 'Konuyu çalış ve testleri çöz'}
+                      {hasChildren ? `${visibleLessons.filter(l => l.parentLessonId === lesson.id).length} Alt Konu (Açmak için tıklayın)` : 'Konuyu çalış ve testleri çöz'}
                     </p>
                   </div>
                 </div>
                 
                 <div className="flex items-center space-x-2">
                   {hasChildren && (
-                    <button 
-                      onClick={(e) => toggleExpand(e, lesson.id)}
-                      className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-75 active:scale-90 ${
-                        isExpanded ? `bg-black/20 ${theme.textColor}` : `bg-white/10 hover:bg-white/20 ${theme.textColor}`
-                      }`}
-                    >
-                      <ChevronRight className={`w-5 h-5 transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
-                    </button>
+                    <div className="flex items-center space-x-2">
+                      <button 
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleExpand(e, lesson.id);
+                        }}
+                        className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-75 active:scale-90 ${
+                          isExpanded ? `bg-black/20 ${theme.textColor}` : `bg-white/10 hover:bg-white/20 ${theme.textColor}`
+                        }`}
+                      >
+                        <ChevronRight className={`w-5 h-5 transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
+                      </button>
+                    </div>
                   )}
                   {!hasChildren && (
-                    <div className={`w-10 h-10 bg-neutral-50 rounded-full flex items-center justify-center group-hover:${theme.subColor} transition-colors`}>
-                      <ChevronRight className={`w-5 h-5 text-neutral-300 group-hover:${theme.text} transition-colors`} />
+                    <div className="flex items-center space-x-2">
+                      <div className={`w-10 h-10 bg-neutral-50 rounded-full flex items-center justify-center group-hover:${theme.subColor} transition-colors`}>
+                        <ChevronRight className={`w-5 h-5 text-neutral-300 group-hover:${theme.text} transition-colors`} />
+                      </div>
                     </div>
                   )}
                 </div>
@@ -742,6 +966,20 @@ function LessonList({ course, onSelectLesson, userProfile }: { course: Course, o
                     exit={{ opacity: 0, height: 0 }}
                     className="overflow-hidden"
                   >
+                    <div style={{ marginLeft: `${(depth + 1) * 1.5}rem` }} className="mt-4 mb-2">
+                      <motion.button
+                        whileHover={{ scale: 1.02, x: 5 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => onSelectLesson(lesson)}
+                        className="w-full flex items-center justify-between p-4 bg-indigo-50 border border-indigo-100 rounded-2xl text-indigo-700 hover:bg-indigo-100 transition-all text-left shadow-sm"
+                      >
+                        <div className="flex items-center font-black text-xs uppercase tracking-widest text-indigo-800">
+                          <Play className="w-4 h-4 mr-3 text-indigo-500" />
+                          Ana Konu İçeriğini ve Testlerini Aç (Bu Klasör)
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-indigo-400" />
+                      </motion.button>
+                    </div>
                     {renderLessons(lesson.id, depth + 1)}
                   </motion.div>
                 )}

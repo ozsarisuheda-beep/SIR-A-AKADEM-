@@ -13,6 +13,20 @@ import mammoth from 'mammoth';
 // PDF.js worker setup
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.mjs`;
 
+const STANDARD_CATEGORIES = [
+  "Fiil",
+  "İsim",
+  "Sıfat",
+  "Zarf",
+  "Phrasal Verb",
+  "Sıfat Tamlaması",
+  "İsim Tamlaması",
+  "Cümle",
+  "Kelime",
+  "Kişisel",
+  "Genel"
+];
+
 interface GlobalVocabularyManagerProps {
   courses: Course[];
   lessons: Lesson[];
@@ -37,7 +51,9 @@ export default function GlobalVocabularyManager({ courses, lessons }: GlobalVoca
     showInWorkshop: true, 
     showInTests: true,
     courseId: '',
-    lessonId: ''
+    lessonId: '',
+    notebookId: '',
+    notebookName: ''
   });
   
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -48,6 +64,7 @@ export default function GlobalVocabularyManager({ courses, lessons }: GlobalVoca
   const [globalShowInTests, setGlobalShowInTests] = useState(true);
   const [globalCourseId, setGlobalCourseId] = useState('');
   const [globalLessonId, setGlobalLessonId] = useState('');
+  const [globalNotebookName, setGlobalNotebookName] = useState('');
   
   const [filterCourseId, setFilterCourseId] = useState('all');
   
@@ -73,12 +90,19 @@ export default function GlobalVocabularyManager({ courses, lessons }: GlobalVoca
     return v.courseId === filterCourseId;
   });
 
+  const existingNotebookNames = Array.from(new Set(vocabulary.map(v => v.notebookName).filter(Boolean))) as string[];
+
   const handleAdd = async () => {
     if (!newWord.word || !newWord.translation) return;
 
     try {
+      const finalNbName = newWord.notebookName.trim() || 'Sırça Akademi Atölyesi';
+      const finalNbId = finalNbName.trim().toLowerCase().replace(/[^a-z0-9]/g, '_') || 'default';
+
       await addDoc(collection(db, 'global_vocabulary'), {
         ...newWord,
+        notebookName: finalNbName,
+        notebookId: finalNbId,
         order: vocabulary.length
       });
       setNewWord({ 
@@ -89,7 +113,9 @@ export default function GlobalVocabularyManager({ courses, lessons }: GlobalVoca
         showInWorkshop: true, 
         showInTests: true,
         courseId: '',
-        lessonId: ''
+        lessonId: '',
+        notebookId: '',
+        notebookName: ''
       });
       setIsAdding(false);
     } catch (error) {
@@ -507,6 +533,8 @@ Formatı bozmadan düz metin olarak ver. Birden fazla görsel varsa aralarına -
         const chunk = finalItems.slice(i, i + batchLimit);
         chunk.forEach((item, index) => {
           const newDocRef = doc(collection(db, 'global_vocabulary'));
+          const finalNbName = globalNotebookName.trim() || 'Sırça Akademi Atölyesi';
+          const finalNbId = finalNbName.trim().toLowerCase().replace(/[^a-z0-9]/g, '_') || 'default';
           batch.set(newDocRef, {
             ...item,
             word: cleanMarkdown(item.word),
@@ -517,6 +545,8 @@ Formatı bozmadan düz metin olarak ver. Birden fazla görsel varsa aralarına -
             showInTests: globalShowInTests,
             courseId: globalCourseId || null,
             lessonId: globalLessonId || null,
+            notebookName: finalNbName,
+            notebookId: finalNbId,
             order: vocabulary.length + i + index
           });
         });
@@ -524,6 +554,7 @@ Formatı bozmadan düz metin olarak ver. Birden fazla görsel varsa aralarına -
       }
 
       setBulkText('');
+      setGlobalNotebookName('');
       setIsBulkAdding(false);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'global_vocabulary');
@@ -745,6 +776,9 @@ Formatı bozmadan düz metin olarak ver. Birden fazla görsel varsa aralarına -
                     {item.showInTests && (
                       <span className="px-2 py-1 bg-amber-50 border border-amber-100 text-amber-600 rounded-lg font-black text-[8px] uppercase tracking-widest">Soru Arası</span>
                     )}
+                    {item.notebookName && (
+                      <span className="px-2 py-1 bg-sky-50 border border-sky-100 text-sky-600 rounded-lg font-black text-[8px] uppercase tracking-widest line-clamp-1">Defter: {item.notebookName}</span>
+                    )}
                     {item.courseId && (
                       <span className="px-2 py-1 bg-emerald-50 border border-emerald-100 text-emerald-600 rounded-lg font-black text-[8px] uppercase tracking-widest line-clamp-1">
                         Ders: {courses.find(c => c.id === item.courseId)?.title}
@@ -781,12 +815,70 @@ Formatı bozmadan düz metin olarak ver. Birden fazla görsel varsa aralarına -
                 </div>
                 <div>
                   <label className="block text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-2">Kategori (Fiil, Sıfat vb.)</label>
-                  <input type="text"
-                    value={(editingId ? vocabulary.find(v => v.id === editingId)?.category : newWord.category) || ""}
-                    onChange={(e) => editingId ? handleUpdate(editingId, { category: e.target.value }) : setNewWord({ ...newWord, category: e.target.value })}
-                    className="w-full px-6 py-4 bg-neutral-50 border border-neutral-100 rounded-2xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-bold"
-                    placeholder="E.g. Verb, Adjective..."
-                  />
+                  <div className="flex gap-2">
+                    <input type="text"
+                      value={(editingId ? vocabulary.find(v => v.id === editingId)?.category : newWord.category) || ""}
+                      onChange={(e) => editingId ? handleUpdate(editingId, { category: e.target.value }) : setNewWord({ ...newWord, category: e.target.value })}
+                      className="flex-1 px-6 py-4 bg-neutral-50 border border-neutral-100 rounded-2xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-bold"
+                      placeholder="E.g. Verb, Adjective..."
+                    />
+                    <select
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (editingId) {
+                          handleUpdate(editingId, { category: val });
+                        } else {
+                          setNewWord({ ...newWord, category: val });
+                        }
+                      }}
+                      className="px-4 py-2 bg-neutral-50 border border-neutral-100 rounded-2xl focus:ring-2 focus:ring-indigo-500 outline-none font-bold text-xs"
+                      value=""
+                    >
+                      <option value="" disabled>Seç...</option>
+                      {STANDARD_CATEGORIES.map(cat => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-2">Çalışma Defteri (Opsiyonel - ör: "Sırça Akademi Atölyesi", "Metin Okuma")</label>
+                  <div className="flex gap-2">
+                    <input type="text"
+                      value={(editingId ? vocabulary.find(v => v.id === editingId)?.notebookName : newWord.notebookName) || ""}
+                      onChange={(e) => {
+                        const name = e.target.value;
+                        const id = name.trim().toLowerCase().replace(/[^a-z0-9]/g, '_') || 'default';
+                        if (editingId) {
+                          handleUpdate(editingId, { notebookName: name, notebookId: id });
+                        } else {
+                          setNewWord({ ...newWord, notebookName: name, notebookId: id });
+                        }
+                      }}
+                      className="flex-1 px-6 py-4 bg-neutral-50 border border-neutral-100 rounded-2xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-bold"
+                      placeholder="Defter Adı Girin"
+                    />
+                    {existingNotebookNames.length > 0 && (
+                      <select
+                        onChange={(e) => {
+                          const name = e.target.value;
+                          const id = name.trim().toLowerCase().replace(/[^a-z0-9]/g, '_') || 'default';
+                          if (editingId) {
+                            handleUpdate(editingId, { notebookName: name, notebookId: id });
+                          } else {
+                            setNewWord({ ...newWord, notebookName: name, notebookId: id });
+                          }
+                        }}
+                        className="px-4 py-2 bg-neutral-50 border border-neutral-100 rounded-2xl focus:ring-2 focus:ring-indigo-500 outline-none font-bold text-xs"
+                        value=""
+                      >
+                        <option value="" disabled>Mevcut Seç...</option>
+                        {existingNotebookNames.map(name => (
+                          <option key={name} value={name}>{name}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-2">Anlamı (Türkçe)</label>
@@ -1042,6 +1134,31 @@ Formatı bozmadan düz metin olarak ver. Birden fazla görsel varsa aralarına -
                           ))}
                         </select>
                       )}
+
+                      <div className="mt-2 space-y-1">
+                        <label className="block text-[8px] font-black text-neutral-450 uppercase tracking-widest pl-1">Çalışma Defteri (Opsiyonel)</label>
+                        <div className="flex gap-1">
+                          <input 
+                            type="text"
+                            value={globalNotebookName}
+                            onChange={(e) => setGlobalNotebookName(e.target.value)}
+                            placeholder="Defter Adı veya Boş Bırakın"
+                            className="flex-1 px-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-[10px] font-bold focus:ring-2 focus:ring-indigo-500 outline-none"
+                          />
+                          {existingNotebookNames.length > 0 && (
+                            <select
+                              onChange={(e) => setGlobalNotebookName(e.target.value)}
+                              className="px-2 py-1.5 bg-white border border-neutral-200 rounded-lg font-bold text-[10px] text-neutral-800"
+                              value=""
+                            >
+                              <option value="" disabled>Mevcut Seç...</option>
+                              {existingNotebookNames.map(name => (
+                                <option key={name} value={name}>{name}</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      </div>
                     </div>
 
                     <button 

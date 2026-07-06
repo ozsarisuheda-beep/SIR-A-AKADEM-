@@ -4,7 +4,7 @@ import {
   CheckCircle, XCircle, ChevronRight, ChevronLeft, ChevronDown, ArrowLeft, RotateCcw, 
   Award, ArrowUp, Eye, EyeOff, Palette, Trophy, Sparkles, Pencil, MessageSquare, 
   MessageCircle, Send, User, Bot, Maximize2, Volume2, VolumeX, Square, Play, Pause, Pin, Trash2, Phone,
-  BrainCircuit, X, Check, Loader2, Mic, Upload, AlertCircle, Plus, Globe
+  BrainCircuit, X, Check, Loader2, Mic, Upload, AlertCircle, Plus, Globe, FileDown, Printer, Languages, AlertTriangle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
@@ -13,34 +13,42 @@ import { Virtuoso } from 'react-virtuoso';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-import { safeMarkdownComponents } from '../lib/markdownUtils';
+import { safeMarkdownComponents, inlineMarkdownComponents } from '../lib/markdownUtils';
 import { useSession } from '../hooks/useSession';
 import { db, auth, saveTestResult, saveWrongAnswers, handleFirestoreError, OperationType, saveTestState, getTestState, deleteWrongAnswer, saveQuestionChatMessage, deleteQuestionChatMessage, pinAIResponse, isQuotaExceeded, writeBuffer, startGlobalVocabSync, getRandomVocab } from '../firebase';
-import { collection, doc, writeBatch, onSnapshot, query, orderBy, deleteDoc, getDocs, limit, updateDoc, setDoc } from 'firebase/firestore';
+import { collection, doc, writeBatch, onSnapshot, query, orderBy, deleteDoc, getDocs, limit, updateDoc, setDoc, getDoc } from 'firebase/firestore';
 import confetti from 'canvas-confetti';
 import DrawingCanvas from './DrawingCanvas';
 import { SircaLiveAudio } from './SircaLiveAudio';
+import KpssMapGame from './KpssMapGame';
 import { useTheme, THEMES } from '../context/ThemeContext';
-import { formatExamText, cleanOptionText, prepareTextForSpeech } from '../lib/textUtils';
+import { formatExamText, cleanOptionText, prepareTextForSpeech, pcmToWavBlobUrl } from '../lib/textUtils';
 import { UPLOADER_MODELS } from '../constants';
 
-import { askSircaAI, streamSircaAI, generateSpeech, extractSingleQuestionFromText } from '../services/geminiService';
+import { askSircaAI, streamSircaAI, generateSpeech, extractSingleQuestionFromText, generateNewQuestionFromExplanation, generateQuestionPodcastScript, generateChapterPodcastScript } from '../services/geminiService';
+import { exportQuestionsToWord, exportQuestionsToPDF, printQuestions } from '../lib/exportUtils';
 
 // Isolated viewport handling component to prevent main TestPlayer re-renders (Rule 8 & 9)
 const SircaChatWrapper: React.FC<{ 
-  show: boolean, 
-  children: (height: string, offset: number) => React.ReactNode 
+  show: boolean;
+  children: React.ReactNode;
 }> = ({ show, children }) => {
-  const [vHeight, setVHeight] = useState('100dvh');
-  const [vOffset, setVOffset] = useState(0);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!show) return;
     
     const update = () => {
+      const el = containerRef.current;
+      if (!el) return;
       if (window.visualViewport) {
-        setVHeight(`${window.visualViewport.height}px`);
-        setVOffset(window.visualViewport.offsetTop);
+        const height = `${window.visualViewport.height}px`;
+        const offset = `${window.visualViewport.offsetTop}px`;
+        
+        requestAnimationFrame(() => {
+          el.style.height = height;
+          el.style.top = offset;
+        });
       }
     };
 
@@ -49,18 +57,44 @@ const SircaChatWrapper: React.FC<{
     window.visualViewport?.addEventListener('focusin', update);
     update();
 
-    // Secondary sync for mobile keyboard adjustments
-    const timer = setTimeout(update, 200);
+    // Secondary syncs for mobile keyboard adjustments
+    const timers = [
+      setTimeout(update, 50),
+      setTimeout(update, 150),
+      setTimeout(update, 300),
+      setTimeout(update, 500)
+    ];
 
     return () => {
-      clearTimeout(timer);
+      timers.forEach(clearTimeout);
       window.visualViewport?.removeEventListener('resize', update);
       window.visualViewport?.removeEventListener('scroll', update);
       window.visualViewport?.removeEventListener('focusin', update);
     };
   }, [show]);
 
-  return <>{children(vHeight, vOffset)}</>;
+  return (
+    <motion.div
+      ref={containerRef}
+      initial={{ opacity: 0, scale: 0.98 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.98 }}
+      transition={{ duration: 0.2, ease: "easeOut" }}
+      className="bg-white w-full md:max-w-4xl md:h-[85vh] md:mt-10 md:rounded-[2.5rem] shadow-[0_0_50px_rgba(0,0,0,0.5)] flex flex-col overflow-hidden relative pointer-events-auto"
+      style={{ 
+        height: window.visualViewport ? `${window.visualViewport.height}px` : '100vh',
+        position: 'fixed',
+        top: window.visualViewport ? `${window.visualViewport.offsetTop}px` : '0px',
+        left: 0,
+        right: 0,
+        margin: '0 auto',
+        willChange: 'top, height'
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {children}
+    </motion.div>
+  );
 };
 
 interface TestPlayerProps {
@@ -74,6 +108,61 @@ interface TestPlayerProps {
   testId?: string;
   userProfile?: UserProfile | null;
   onQuestionAdded?: (q: Question) => void;
+  onQuestionUpdated?: (q: Question) => void;
+  onQuestionDeleted?: (questionId: string) => void;
+  isBranchExam?: boolean;
+}
+
+export interface ParsedExample {
+  en: string;
+  tr: string | null;
+  note?: string | null;
+}
+
+export function parseExample(exampleStr?: string): ParsedExample {
+  if (!exampleStr) return { en: '', tr: null, note: null };
+  const str = exampleStr.trim();
+  
+  let en = '';
+  let tr: string | null = null;
+  let note: string | null = null;
+  
+  let temp = str;
+  const bracketMatch = temp.match(/\[([^\]]+)\]$/);
+  if (bracketMatch) {
+    note = bracketMatch[1].trim();
+    temp = temp.replace(/\[[^\]]+\]$/, '').trim();
+  }
+  
+  const parenMatch = temp.match(/(.*?)\(([^)]+)\)\s*$/);
+  if (parenMatch) {
+    en = parenMatch[1].trim();
+    tr = parenMatch[2].trim();
+  } else if (temp.includes(' / ')) {
+    const parts = temp.split(' / ');
+    en = parts[0].trim();
+    tr = parts[1].trim();
+  } else if (temp.includes(' - ')) {
+    const parts = temp.split(' - ');
+    if (parts.length === 2 && parts[0].length > 3 && parts[1].length > 3) {
+      en = parts[0].trim();
+      tr = parts[1].trim();
+    } else {
+      en = temp;
+    }
+  } else if (temp.includes(' : ')) {
+    const parts = temp.split(' : ');
+    if (parts.length === 2 && parts[0].length > 3 && parts[1].length > 3) {
+      en = parts[0].trim();
+      tr = parts[1].trim();
+    } else {
+      en = temp;
+    }
+  } else {
+    en = temp;
+  }
+  
+  return { en, tr, note };
 }
 
 // Vocabulary Card Component
@@ -138,16 +227,55 @@ const VocabCard = ({ vocab, onComplete, isMuted, toggleMute }: { vocab: GlobalVo
         </div>
 
         {/* Back */}
-        <div className="absolute inset-0 [backface-visibility:hidden] bg-white rounded-[3rem] shadow-2xl border-4 border-emerald-500/20 flex flex-col items-center justify-center p-8 text-center [transform:rotateY(180deg)]">
+        <div className="absolute inset-0 [backface-visibility:hidden] bg-white rounded-[3rem] shadow-2xl border-4 border-emerald-500/20 flex flex-col items-center justify-center p-6 md:p-8 text-center [transform:rotateY(180deg)] overflow-y-auto no-scrollbar">
           <div className="absolute top-0 left-0 w-full h-2 bg-emerald-500" />
-          <p className="text-[10px] font-black uppercase tracking-widest text-emerald-500 mb-4">ANLAMI</p>
-          <h3 className="text-3xl font-black tracking-tighter text-neutral-900 uppercase mb-4">{vocab.translation}</h3>
-          <div className="h-px w-12 bg-neutral-100 mb-4" />
-          {vocab.example && (
-             <p className="text-sm font-bold text-neutral-500 italic max-w-[250px]">"{vocab.example}"</p>
-          )}
-          <div className="mt-8">
-             <CheckCircle className="w-10 h-10 text-emerald-100" />
+          <p className="text-[10px] font-black uppercase tracking-widest text-emerald-500 mb-2">ANLAMI</p>
+          <h3 className="text-2xl font-black tracking-tighter text-neutral-900 uppercase mb-2">{vocab.translation}</h3>
+          <div className="h-px w-12 bg-neutral-100 mb-3" />
+          
+          {vocab.example && (() => {
+            const parsed = parseExample(vocab.example);
+            return (
+              <div className="space-y-1.5 max-w-[270px]">
+                {parsed.en && (
+                  <div className="flex items-center justify-center gap-1.5">
+                    <p className="text-xs font-bold text-neutral-700 italic flex-1">
+                      "{parsed.en}"
+                    </p>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const utterance = new SpeechSynthesisUtterance(parsed.en);
+                        utterance.lang = 'en-US';
+                        const voices = window.speechSynthesis.getVoices();
+                        const voice = voices.find(v => v.lang.includes('en') && (v.name.includes('Google') || v.name.includes('Premium')));
+                        if (voice) utterance.voice = voice;
+                        window.speechSynthesis.cancel();
+                        window.speechSynthesis.speak(utterance);
+                      }}
+                      className="p-1 rounded bg-neutral-150 hover:bg-neutral-200 text-neutral-500 hover:text-indigo-600 transition-colors cursor-pointer pointer-events-auto shrink-0 select-none"
+                      title="Cümleyi Seslendir"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                {parsed.tr && (
+                  <p className="text-xs text-emerald-600 font-semibold">
+                    ({parsed.tr})
+                  </p>
+                )}
+                {parsed.note && (
+                  <div className="p-2.5 rounded-2xl bg-indigo-50 border border-indigo-100/60 text-[10px] text-indigo-700 font-bold leading-relaxed flex items-start gap-1 text-left mt-2 shadow-sm">
+                    <span className="shrink-0 text-xs">💡</span>
+                    <span>{parsed.note}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+          <div className="mt-4">
+             <CheckCircle className="w-8 h-8 text-emerald-100" />
           </div>
         </div>
       </motion.div>
@@ -173,7 +301,16 @@ const QuestionCard = React.memo(({
   selectedModelId,
   AVAILABLE_MODELS,
   cleanText,
-  cleanOptionText
+  cleanOptionText,
+  canEditQuestion,
+  onDeleteQuestion,
+  activePodcastId,
+  isPodcastPlaying,
+  isPodcastGenerating,
+  onPlayQuestionPodcast,
+  onStopQuestionPodcast,
+  userProfile,
+  isBranchExam = false
 }: {
   question: Question;
   globalIdx: number;
@@ -192,6 +329,15 @@ const QuestionCard = React.memo(({
   AVAILABLE_MODELS: { id: string, name: string }[];
   cleanText: (text: string) => string;
   cleanOptionText: (text: string) => string;
+  canEditQuestion?: boolean;
+  onDeleteQuestion?: (questionId: string) => void;
+  activePodcastId?: string | null;
+  isPodcastPlaying?: boolean;
+  isPodcastGenerating?: boolean;
+  onPlayQuestionPodcast?: (question: Question) => void;
+  onStopQuestionPodcast?: () => void;
+  userProfile?: UserProfile;
+  isBranchExam?: boolean;
 }) => {
   const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -200,6 +346,21 @@ const QuestionCard = React.memo(({
   const aiAudioContextRef = useRef<AudioContext | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const [localShowAI, setLocalShowAI] = useState(false);
+  const [questionPodcastExists, setQuestionPodcastExists] = useState(false);
+
+  useEffect(() => {
+    const checkQuestionPodcast = async () => {
+      const podcastKey = "question_" + (question.id || "temp_" + question.text.slice(0, 30).replace(/[^a-zA-Z0-9]/g, "_"));
+      try {
+        const docRef = doc(db, 'generated_podcasts', podcastKey);
+        const docSnap = await getDoc(docRef);
+        setQuestionPodcastExists(docSnap.exists());
+      } catch (err) {
+        console.warn("Failed checking question podcast", err);
+      }
+    };
+    checkQuestionPodcast();
+  }, [question.id, question.text]);
 
   // Sync local visibility with global toggle if it's explicitly turned ON
   useEffect(() => {
@@ -250,7 +411,8 @@ const QuestionCard = React.memo(({
           detectedLang = 'en-US';
       }
 
-      let rawText = prepareTextForSpeech(question.text) + ".\n\n";
+      const questionNumPrefix = detectedLang === 'en-US' ? `Question ${globalIdx + 1}.\n\n` : `Soru ${globalIdx + 1}.\n\n`;
+      let rawText = questionNumPrefix + prepareTextForSpeech(question.text) + ".\n\n";
       if (question.options) {
         question.options.forEach((opt, i) => {
           const optionPrefix = detectedLang === 'en-US' ? `Option ${String.fromCharCode(65 + i)}:` : `${String.fromCharCode(65 + i)} şıkkı:`;
@@ -331,7 +493,7 @@ const QuestionCard = React.memo(({
         });
       }
 
-      const base64 = await generateSpeech(textToRead, 'Aoide'); 
+      const base64 = await generateSpeech(textToRead, 'Kore'); 
       if (!base64) throw new Error("Ses üretilemedi");
       
       // Stop any existing AI speech before starting new one
@@ -364,6 +526,7 @@ const QuestionCard = React.memo(({
       
       const source = audioContext.createBufferSource();
       source.buffer = buffer;
+      source.playbackRate.value = playbackRate;
       source.connect(audioContext.destination);
       source.onended = () => {
         setSpeechState('idle');
@@ -387,12 +550,14 @@ const QuestionCard = React.memo(({
   };
 
   const handleRateChange = () => {
-    const rates = [0.75, 1, 1.25, 1.5, 2];
+    const rates = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
     const nextIdx = (rates.indexOf(playbackRate) + 1) % rates.length;
     const newRate = rates[nextIdx];
     setPlaybackRate(newRate);
     
-    if (speechState !== 'idle' && utteranceRef.current) {
+    if (speechState !== 'idle' && aiSourceRef.current) {
+        aiSourceRef.current.playbackRate.value = newRate;
+    } else if (speechState !== 'idle' && utteranceRef.current) {
         window.speechSynthesis.cancel();
         
         // Re-create utterance with the same text but new rate so it restarts automatically
@@ -407,6 +572,146 @@ const QuestionCard = React.memo(({
         setSpeechState('playing');
     }
   };
+
+  if (question.isSummary) {
+    return (
+      <div className="bg-white p-4 md:p-8 md:rounded-3xl border-y md:border border-neutral-200 shadow-sm space-y-6 relative overflow-hidden">
+        {/* Decorative Background Glows */}
+        <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-500/5 blur-3xl rounded-full -mr-16 -mt-16 pointer-events-none" />
+        
+        {/* Upper Info Row */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-100 pb-4">
+          <div className="flex items-center space-x-2">
+            <span className={`${theme?.bg || 'bg-indigo-600'} text-white px-3 py-1 rounded-lg font-black text-[10px] uppercase tracking-widest`}>
+              Konu Özet Kartı {globalIdx + 1}
+            </span>
+            <span className="text-[10px] font-black text-neutral-400 uppercase tracking-widest">
+              Nokta Atışı KPSS Bilgisi
+            </span>
+          </div>
+          
+          {/* Audio dynamics */}
+          <div className="flex items-center space-x-2 self-start sm:self-auto">
+            <button 
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handlePlayPause}
+              className={`p-1.5 rounded-lg border ${speechState === 'playing' ? 'bg-blue-50 border-blue-200 text-blue-500' : speechState === 'paused' ? 'bg-yellow-50 border-yellow-200 text-yellow-600' : 'bg-neutral-50 border-neutral-200 text-neutral-400 hover:text-neutral-600'} transition-all flex items-center justify-center shadow-sm`}
+              title={speechState === 'playing' ? "Duraklat" : speechState === 'paused' ? "Devam Et" : "Sesli Oku"}
+            >
+              {speechState === 'playing' ? <Pause className="w-4 h-4" /> : speechState === 'paused' ? <Play className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+            
+            {speechState !== 'idle' && (
+              <button 
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleStop}
+                className="p-1.5 rounded-lg border bg-red-50 border-red-200 text-red-500 hover:bg-red-100 transition-all flex items-center justify-center shadow-sm active:scale-90"
+                title="Sesi kapat"
+              >
+                <Square className="w-4 h-4" />
+              </button>
+            )}
+            
+            <button
+              onClick={handleRateChange}
+              className="px-2 py-1 bg-neutral-50 border border-neutral-200 text-neutral-500 hover:text-neutral-700 rounded-lg text-[10px] font-bold transition-all shadow-sm active:scale-90"
+              title="Okuma Hızı"
+            >
+              {playbackRate}x
+            </button>
+
+            {/* Sırça AI Natural Voice reader */}
+            <button 
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleAiSpeech}
+              className={`px-3 py-1.5 rounded-xl border flex items-center space-x-2 transition-all shadow-sm ${
+                speechState === 'playing' && aiSourceRef.current
+                  ? 'bg-blue-600 border-blue-400 text-white animate-pulse' 
+                  : 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+              }`}
+              title="Sırça AI Sesinden Dinle"
+              disabled={isAiSpeechLoading}
+            >
+              {isAiSpeechLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span className="text-[10px] font-black uppercase tracking-wider">AI Sesiyle Dinle</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Core Markdown Body */}
+        <div className="prose prose-neutral max-w-none prose-p:leading-relaxed prose-p:text-neutral-800 prose-p:text-base md:prose-p:text-lg prose-strong:text-indigo-900 bg-neutral-50/50 p-6 md:p-8 rounded-[2rem] border border-neutral-100 shadow-inner">
+          <ReactMarkdown 
+            rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
+            remarkPlugins={[remarkMath]}
+            components={safeMarkdownComponents}
+          >
+            {formatExamText(question.text)}
+          </ReactMarkdown>
+        </div>
+
+        {/* Tip/Insight Panel */}
+        {question.explanation && (
+          <div className="p-6 bg-gradient-to-br from-amber-50 to-orange-50/40 rounded-[2.5rem] border-2 border-amber-500/20 shadow-lg shadow-amber-500/5 relative overflow-hidden">
+            <div className="absolute top-0 right-0 p-4 opacity-[0.04] scale-[2.5] rotate-12 pointer-events-none text-amber-500">
+              <Sparkles className="w-16 h-16 animate-pulse" />
+            </div>
+            
+            <div className="flex items-center space-x-2 text-amber-1000/100 text-amber-700 font-black text-[10px] uppercase tracking-widest mb-3">
+              <Sparkles className="w-4 h-4 text-amber-500" />
+              <span>SINAV İPUCU VE HAFIZA KODU</span>
+            </div>
+            
+            <div className="prose prose-amber max-w-none prose-p:text-sm md:prose-p:text-base prose-p:text-neutral-800 prose-p:leading-relaxed prose-p:font-bold prose-p:text-justify relative z-10">
+              <ReactMarkdown 
+                rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
+                remarkPlugins={[remarkMath]}
+                components={safeMarkdownComponents}
+              >
+                {question.explanation}
+              </ReactMarkdown>
+            </div>
+          </div>
+        )}
+
+        {/* Footer & Chat triggers */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-neutral-100 pt-4">
+          <div className="flex items-center space-x-2">
+            <button 
+              onClick={() => onAskSirca(question)}
+              className={`flex items-center space-x-2 px-5 py-2.5 ${hasAiAccess ? 'bg-gradient-to-br from-indigo-600 to-purple-700 text-white shadow-xl shadow-indigo-500/20' : 'bg-neutral-100 text-neutral-400'} rounded-xl font-black text-[11px] uppercase tracking-widest hover:scale-[1.03] transition-all duration-75 active:scale-95`}
+            >
+              <Sparkles className="w-4 h-4 text-purple-200 animate-pulse" />
+              <span>{hasAiAccess ? 'Sırça AI\'a Bu Soruyu/Konuyu Sor' : 'Sırça AI Kapalı'}</span>
+            </button>
+
+            {hasLiveAudioAccess && (
+              <button 
+                onClick={() => onLiveSession(question)}
+                className="flex items-center space-x-2 px-4 py-2.5 bg-emerald-600 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-emerald-700 transition-all shadow-lg active:scale-90"
+              >
+                <Phone className="w-3.5 h-3.5 text-emerald-100" />
+                <span>Sesli Dialog</span>
+              </button>
+            )}
+          </div>
+
+          {canEditQuestion && onDeleteQuestion && question.id && (
+            <button
+              onClick={() => onDeleteQuestion(question.id!)}
+              className="flex items-center space-x-2 px-3 py-2 bg-rose-100 text-rose-600 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-rose-600 hover:text-white transition-all shadow-sm active:scale-90 ml-auto"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>SİL</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white p-4 md:p-8 md:rounded-3xl border-y md:border border-neutral-200 shadow-sm space-y-4">
@@ -470,10 +775,69 @@ const QuestionCard = React.memo(({
               </span>
             </div>
           </button>
+
+          {/* Soru Podcasti (Biri Soru, Biri Şıklar, Biri Açıklama) */}
+          <button 
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (activePodcastId === question.id) {
+                if (isPodcastPlaying) {
+                  onStopQuestionPodcast?.();
+                } else {
+                  onPlayQuestionPodcast?.(question);
+                }
+              } else {
+                onPlayQuestionPodcast?.(question);
+              }
+            }}
+            className={`px-4 py-2 rounded-xl border-2 flex items-center space-x-2 transition-all shadow-md group ${
+              activePodcastId === question.id && isPodcastPlaying
+                ? 'bg-purple-600 border-purple-400 text-white shadow-purple-500/40 scale-105' 
+                : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying))
+                ? 'bg-gradient-to-r from-indigo-700 via-indigo-600 to-emerald-600 border-indigo-500 text-white hover:scale-102 active:scale-95'
+                : (userProfile?.role !== 'admin')
+                ? 'bg-neutral-800/85 border-neutral-700/60 text-neutral-405 hover:bg-neutral-800 cursor-pointer active:scale-95'
+                : 'bg-gradient-to-r from-indigo-600 to-purple-600 border-indigo-500 text-white hover:brightness-110 active:scale-95'
+            }`}
+            title="Sorunun Karşılıklı Yapay Zeka Podcastini Dinle"
+            disabled={isPodcastGenerating && activePodcastId === question.id}
+          >
+            {isPodcastGenerating && activePodcastId === question.id ? (
+              <Loader2 className="w-4 h-4 animate-spin text-purple-200" />
+            ) : activePodcastId === question.id && isPodcastPlaying ? (
+              <Square className="w-4 h-4 fill-current animate-pulse text-purple-200" />
+            ) : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying)) ? (
+              <Volume2 className="w-4 h-4 text-emerald-300 animate-pulse" />
+            ) : (userProfile?.role !== 'admin') ? (
+              <Volume2 className="w-4 h-4 text-neutral-500 opacity-60" />
+            ) : (
+              <Volume2 className="w-4 h-4 text-indigo-300 animate-pulse" />
+            )}
+            <div className="flex flex-col items-start leading-none">
+              <span className="text-[10px] font-black uppercase tracking-wider">
+                {isPodcastGenerating && activePodcastId === question.id 
+                  ? 'Sentezleniyor...' 
+                  : activePodcastId === question.id && isPodcastPlaying 
+                  ? 'Podcast Durdur' 
+                  : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying))
+                  ? 'Podcasti Oynat' 
+                  : 'Soru Podcasti'}
+              </span>
+              <span className={`text-[8px] font-bold ${activePodcastId === question.id && isPodcastPlaying ? 'text-white' : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying)) ? 'text-emerald-200' : (userProfile?.role !== 'admin') ? 'text-neutral-500' : 'text-indigo-200'}`}>
+                {isPodcastGenerating && activePodcastId === question.id 
+                  ? 'Senaryo Üretiliyor...' 
+                  : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying))
+                  ? 'Hazır • Deniz & Mert' 
+                  : (userProfile?.role !== 'admin') 
+                  ? 'Yönetici Hazırlar' 
+                  : 'Deniz & Mert Hoca'}
+              </span>
+            </div>
+          </button>
         </div>
         <div className="prose prose-neutral max-w-none prose-p:leading-relaxed prose-p:text-neutral-800 prose-p:text-sm md:prose-p:text-lg prose-strong:text-neutral-900">
           <ReactMarkdown 
-            rehypePlugins={[rehypeRaw, rehypeKatex]}
+            rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
             remarkPlugins={[remarkMath]}
             components={safeMarkdownComponents}
           >
@@ -512,20 +876,53 @@ const QuestionCard = React.memo(({
               }`}>
                 {String.fromCharCode(65 + oIdx)}
               </div>
-              <span className={`font-bold text-justify flex-1 text-xs md:text-base leading-tight whitespace-pre-wrap transition-colors ${
-                isSelected && !isAnswered ? 'text-blue-700' : ''
-              }`}>
-                <ReactMarkdown 
-                  rehypePlugins={[rehypeRaw, rehypeKatex]}
-                  remarkPlugins={[remarkMath]}
-                  components={safeMarkdownComponents}
-                >
-                  {cleanOptionText(option)}
-                </ReactMarkdown>
-              </span>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between flex-1 gap-2">
+                <span className={`font-bold text-justify text-xs md:text-base leading-tight whitespace-pre-wrap transition-colors ${
+                  isSelected && !isAnswered ? 'text-blue-700' : ''
+                }`}>
+                  <ReactMarkdown 
+                    rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
+                    remarkPlugins={[remarkMath]}
+                    components={inlineMarkdownComponents}
+                  >
+                    {cleanOptionText(option)}
+                  </ReactMarkdown>
+                </span>
+
+                {/* Branch Exam High-Fidelity Feedback Indicators */}
+                {isBranchExam && isAnswered && question.userWrongAnswer !== undefined && question.userWrongAnswer !== null && (
+                  <div className="shrink-0 flex items-center">
+                    {userAnswer !== undefined && (
+                      userAnswer !== question.correctAnswer ? (
+                        // User got it wrong again
+                        oIdx === question.userWrongAnswer ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[9px] md:text-[10px] font-black text-amber-700 bg-amber-50 border border-amber-200 rounded-lg shadow-sm">
+                            <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
+                            <span>Daha önce bu seçeneği yanlış yaptın</span>
+                          </span>
+                        ) : oIdx === userAnswer ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[9px] md:text-[10px] font-black text-rose-700 bg-rose-50 border border-rose-200 rounded-lg shadow-sm">
+                            <XCircle className="w-3 h-3 text-rose-500 shrink-0" />
+                            <span>Şimdi ise bu seçeneği yanlış yaptın</span>
+                          </span>
+                        ) : null
+                      ) : (
+                        // User got it correct!
+                        oIdx === question.userWrongAnswer && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[9px] md:text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg shadow-sm">
+                            <Sparkles className="w-3 h-3 text-emerald-500 shrink-0" />
+                            <span>Daha önce yaptığın yanlış seçenek buydu</span>
+                          </span>
+                        )
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
               
-              {isAnswered && isCorrect && <CheckCircle className="w-4 h-4 md:w-5 md:h-5 ml-auto text-green-500" />}
-              {isAnswered && isWrong && <XCircle className="w-4 h-4 md:w-5 md:h-5 ml-auto text-red-500" />}
+              {isAnswered && isCorrect && <CheckCircle className="w-4 h-4 md:w-5 md:h-5 ml-auto text-green-500 shrink-0 ml-3" />}
+              {isAnswered && isWrong && <XCircle className="w-4 h-4 md:w-5 md:h-5 ml-auto text-red-500 shrink-0 ml-3" />}
               
               {!isAnswered && (
                 <div className="absolute right-4 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -576,7 +973,7 @@ const QuestionCard = React.memo(({
                 
                 <div className="prose prose-neutral max-w-none prose-p:text-sm md:prose-p:text-base prose-p:text-neutral-800 prose-p:leading-relaxed prose-p:font-bold prose-p:text-justify relative z-10 no-scrollbar max-h-[400px] overflow-y-auto">
                   <ReactMarkdown 
-                    rehypePlugins={[rehypeRaw, rehypeKatex]}
+                    rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
                     remarkPlugins={[remarkMath]}
                     components={safeMarkdownComponents}
                   >
@@ -606,7 +1003,7 @@ const QuestionCard = React.memo(({
                   
                   <div className="prose prose-emerald max-w-none prose-p:text-sm md:prose-p:text-base prose-p:text-neutral-800 prose-p:leading-relaxed prose-p:font-bold prose-p:text-justify relative z-10 no-scrollbar max-h-[400px] overflow-y-auto">
                     <ReactMarkdown 
-                      rehypePlugins={[rehypeRaw, rehypeKatex]}
+                      rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
                       remarkPlugins={[remarkMath]}
                       components={safeMarkdownComponents}
                     >
@@ -649,6 +1046,17 @@ const QuestionCard = React.memo(({
                 </button>
               )}
             </div>
+            
+            {canEditQuestion && onDeleteQuestion && question.id && (
+              <button
+                onClick={() => onDeleteQuestion(question.id!)}
+                className="flex items-center space-x-2 px-3 py-2 bg-rose-100 text-rose-600 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-rose-600 hover:text-white transition-all shadow-sm active:scale-90 ml-4"
+                title="Soruyu Sil"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span className="hidden sm:inline">SİL</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -656,12 +1064,13 @@ const QuestionCard = React.memo(({
   );
 });
 
-export default function TestPlayer({ questions, onClose, courseTitle, lessonTitle, testTitle, courseId, lessonId, testId, userProfile, onQuestionAdded }: TestPlayerProps) {
+export default function TestPlayer({ questions, onClose, courseTitle, lessonTitle, testTitle, courseId, lessonId, testId, userProfile, onQuestionAdded, onQuestionUpdated, onQuestionDeleted, isBranchExam = false }: TestPlayerProps) {
   const userId = userProfile?.uid;
   useSession(courseId, lessonId, `${testTitle || lessonTitle} (Test${testId ? ' - ' + testId : ''})`);
   const [isShrunk, setIsShrunk] = useState(false);
   const { theme, setThemeById, currentThemeId } = useTheme();
   const [activeTab, setActiveTab] = useState(0);
+  const isSummary = useMemo(() => questions.some(q => q.isSummary), [questions]);
 
   const [showColorPicker, setShowColorPicker] = useState(false);
 
@@ -674,9 +1083,99 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
   const lastScrollYRef = useRef(0);
   const [savedWrongQuestions, setSavedWrongQuestions] = useState<Question[]>([]);
   const [isDrawingMode, setIsDrawingMode] = useState(false);
+  const [showKpssAtlas, setShowKpssAtlas] = useState(false);
   
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+
+  // Session Branch Exam States
+  const [showSessionBranchModal, setShowSessionBranchModal] = useState(false);
+  const [sessionBranchTitle, setSessionBranchTitle] = useState('');
+  const [isSavingSessionBranch, setIsSavingSessionBranch] = useState(false);
+  const [sessionBranchSuccessMsg, setSessionBranchSuccessMsg] = useState('');
+
+  const startCreateBranchExamFromSession = () => {
+    // Current incorrect questions inside this session
+    const sessionWrongQuestions = questions.filter((q, idx) => {
+      const answer = answers[idx];
+      const isCurrentlyWrong = answer !== undefined && answer !== q.correctAnswer;
+      const isSavedWrong = savedWrongQuestions.some(sq => sq.id === q.id);
+      return isCurrentlyWrong || isSavedWrong;
+    });
+
+    if (sessionWrongQuestions.length === 0) {
+      alert("Branş denemesi oluşturmak için en az bir yanlış sorunuz olması gerekmektedir.");
+      return;
+    }
+
+    setSessionBranchTitle(`${lessonTitle || 'Ders'} - Yanlışlar Branş Denemesi`);
+    setSessionBranchSuccessMsg('');
+    setShowSessionBranchModal(true);
+  };
+
+  const handleSaveSessionBranchExam = async () => {
+    const sessionWrongQuestions = questions.filter((q, idx) => {
+      const answer = answers[idx];
+      const isCurrentlyWrong = answer !== undefined && answer !== q.correctAnswer;
+      const isSavedWrong = savedWrongQuestions.some(sq => sq.id === q.id);
+      return isCurrentlyWrong || isSavedWrong;
+    }).map((q) => {
+      const originalIdx = questions.findIndex(mq => mq.id === q.id);
+      const answer = answers[originalIdx];
+      return {
+        ...q,
+        testId: null,
+        userWrongAnswer: answer !== undefined ? answer : (q.userWrongAnswer ?? null)
+      };
+    });
+
+    if (sessionWrongQuestions.length === 0 || !sessionBranchTitle.trim() || !auth.currentUser) return;
+    setIsSavingSessionBranch(true);
+
+    try {
+      const testsRef = collection(db, 'courses', courseId, 'lessons', lessonId, 'tests');
+      const newTestDoc = doc(testsRef);
+      await setDoc(newTestDoc, {
+        id: newTestDoc.id,
+        courseId,
+        lessonId,
+        title: sessionBranchTitle.trim(),
+        order: Math.floor(Math.random() * 1000) + 1000,
+        createdBy: auth.currentUser.uid,
+        isBranchExam: true,
+        createdAt: new Date().toISOString(),
+        questions: sessionWrongQuestions
+      });
+
+      setSessionBranchSuccessMsg(`Harika! Yanlış yaptığın sorulardan oluşan Branş Denemeniz başarıyla kaydedildi. Sınavdan çıktıktan sonra bu denemeyi hemen çözebilirsin!`);
+      
+      confetti({
+        particleCount: 150,
+        spread: 80,
+        origin: { y: 0.6 }
+      });
+    } catch (err: any) {
+      console.error("Create session branch exam error:", err);
+      alert("Hata oluştu: " + err.message);
+    } finally {
+      setIsSavingSessionBranch(false);
+    }
+  };
   
+  const [vocabConsent, setVocabConsentState] = useState<'accepted' | 'declined'>(() => {
+    const saved = localStorage.getItem('vocab_consent');
+    return (saved === 'accepted' || saved === 'declined') ? saved : 'declined';
+  });
+
+  const [showVocabPrompt, setShowVocabPrompt] = useState(() => {
+    return localStorage.getItem('vocab_consent') === null;
+  });
+
+  const vocabConsentRef = useRef<'accepted'|'declined'>(vocabConsent);
+
+  useEffect(() => {
+    vocabConsentRef.current = vocabConsent;
+  }, [vocabConsent]);
+
   const [vocabQueue, setVocabQueue] = useState<GlobalVocabulary[]>([]);
   const [isVocabMuted, setIsVocabMuted] = useState(() => localStorage.getItem('vocab_muted') === 'true');
   
@@ -690,7 +1189,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     name: `S_${Math.random().toString(36).substring(7)}`,
     id: `I_${Math.random().toString(36).substring(7)}`
   }), [showSircaChat]);
-  const [chatHistory, setChatHistory] = useState<{ id?: string, role: 'user' | 'model', text: string, modelId?: string | null, imageUrl?: string | null, imageUrls?: string[] | null }[]>([]);
+  const [chatHistory, setChatHistory] = useState<{ id?: string, role: 'user' | 'model', text: string, modelId?: string | null, imageUrl?: string | null, imageUrls?: string[] | null, isVirtual?: boolean }[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [isChatLoading, setIsChatLoading] = useState(false);
   const [currentChatQuestion, setCurrentChatQuestion] = useState<Question | null>(null);
@@ -722,7 +1221,8 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     if (!currentChatQuestion || !hasAiAccess) return null;
     return {
       role: 'model',
-      text: "Merhaba! Soruyu ve seçenekleri inceledim. Alanında uzman bir öğretmen olarak sana yardımcı olmaya hazırım. Neyi anlamadığını veya soruda neyin kafanı karıştırdığını bana sorabilirsin."
+      text: "Merhaba! Soruyu ve seçenekleri inceledim. Alanında uzman bir öğretmen olarak sana yardımcı olmaya hazırım. Neyi anlamadığını veya soruda neyin kafanı karıştırdığını bana sorabilirsin.",
+      isVirtual: true
     };
   }, [currentChatQuestion?.id, hasAiAccess]);
 
@@ -756,10 +1256,13 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     if (!currentChatQuestion || !canEditQuestion) return;
     
     try {
-      const questionRef = doc(db, 'courses', currentChatQuestion.courseId, 'lessons', currentChatQuestion.lessonId, 'questions', currentChatQuestion.id);
+      const questionRef = doc(db, 'courses', currentChatQuestion.courseId || courseId, 'lessons', currentChatQuestion.lessonId || lessonId, 'questions', currentChatQuestion.id);
       await updateDoc(questionRef, {
         explanation: text
       });
+      if (onQuestionUpdated) {
+        onQuestionUpdated({ ...currentChatQuestion, explanation: text });
+      }
       // Show local celebration
       setCelebration({ text: "Çözüm Güncellendi!", visible: true });
       setTimeout(() => setCelebration(prev => ({ ...prev, visible: false })), 2000);
@@ -772,7 +1275,10 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
   const handlePinResponse = async (text: string, modelId?: string | null) => {
     if (!currentChatQuestion || !canEditQuestion) return;
     try {
-      await pinAIResponse(currentChatQuestion.courseId, currentChatQuestion.lessonId, currentChatQuestion.id, text, modelId || undefined);
+      await pinAIResponse(currentChatQuestion.courseId || courseId, currentChatQuestion.lessonId || lessonId, currentChatQuestion.id, text, modelId || undefined);
+      if (onQuestionUpdated) {
+        onQuestionUpdated({ ...currentChatQuestion, pinnedAIResponse: text });
+      }
       setCelebration({ text: "Özel Açıklama İğnelendi!", visible: true });
       setTimeout(() => setCelebration(prev => ({ ...prev, visible: false })), 2000);
     } catch (error) {
@@ -787,7 +1293,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     try {
       setIsAddingQuestion(true);
       setCelebration({ text: "Soru oluşturuluyor, Lütfen Bekleyin...", visible: true });
-      const extracted = await extractSingleQuestionFromText(text, modelId || "gemini-3-flash-preview");
+      const extracted = await generateNewQuestionFromExplanation(text, modelId || "gemini-3-flash-preview");
       
       const baseOrder = currentChatQuestion.order || 0;
       const subOrders = questions.map(q => q.order || 0).filter(o => Math.floor(o) === Math.floor(baseOrder));
@@ -796,15 +1302,15 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
 
       const newQuestion = {
         ...extracted,
-        courseId: currentChatQuestion.courseId,
-        lessonId: currentChatQuestion.lessonId,
-        testId: currentChatQuestion.testId,
+        courseId: currentChatQuestion.courseId || courseId,
+        lessonId: currentChatQuestion.lessonId || lessonId,
+        testId: currentChatQuestion.testId || testId || null,
         order: newOrder,
         isAI: true,
         createdBy: userProfile?.uid || 'system',
       };
 
-      const newDocRef = doc(collection(db, 'courses', currentChatQuestion.courseId, 'lessons', currentChatQuestion.lessonId, 'questions'));
+      const newDocRef = doc(collection(db, 'courses', currentChatQuestion.courseId || courseId, 'lessons', currentChatQuestion.lessonId || lessonId, 'questions'));
       const finalQuestion = { ...newQuestion, id: newDocRef.id };
       await setDoc(newDocRef, newQuestion);
       
@@ -827,7 +1333,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     if (!confirm("Bu mesajı silmek istediğine emin misin?")) return;
     
     try {
-      await deleteQuestionChatMessage(currentChatQuestion.courseId, currentChatQuestion.lessonId, currentChatQuestion.id, messageId);
+      await deleteQuestionChatMessage(currentChatQuestion.courseId || courseId, currentChatQuestion.lessonId || lessonId, currentChatQuestion.id, messageId);
       setCelebration({ text: "Mesaj Silindi", visible: true });
       setTimeout(() => setCelebration(prev => ({ ...prev, visible: false })), 1500);
     } catch (error: any) {
@@ -856,7 +1362,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
   const headerRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const currentUserId = auth.currentUser?.uid;
+  const currentUserId = userProfile?.uid || auth.currentUser?.uid;
 
   // Load chat history when question changes (Optimized: Single document for entire history)
   useEffect(() => {
@@ -870,7 +1376,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
 
       setIsChatLoading(true);
       try {
-        const chatDocRef = doc(db, 'courses', currentChatQuestion.courseId, 'lessons', currentChatQuestion.lessonId, 'questions', currentChatQuestion.id, 'user_chats', currentUserId);
+        const chatDocRef = doc(db, 'courses', currentChatQuestion.courseId || courseId, 'lessons', currentChatQuestion.lessonId || lessonId, 'questions', currentChatQuestion.id, 'user_chats', currentUserId);
         
         // Use real-time sync on the SINGLE document for multi-device support with 1 read cost
         unsubscribe = onSnapshot(chatDocRef, (snap) => {
@@ -1032,6 +1538,331 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     label: `${i * questionsPerTab + 1}-${Math.min((i + 1) * questionsPerTab, questions.length)}`
   }));
 
+  // --- AI PODCAST INTEGRATION (SırçaLM Style) ---
+  const [activePodcast, setActivePodcast] = useState<any | null>(null);
+  const [activePodcastId, setActivePodcastId] = useState<string | null>(null); // 'chapter' or questionId
+  const [activePodcastType, setActivePodcastType] = useState<'question' | 'chapter' | null>(null);
+  const [isPodcastPlaying, setIsPodcastPlaying] = useState(false);
+  const [podcastTurnIndex, setPodcastTurnIndex] = useState(-1);
+  const [isPodcastGenerating, setIsPodcastGenerating] = useState(false);
+  const [podcastPlaybackSpeed, setPodcastPlaybackSpeed] = useState(1);
+  const [podcastVoiceMode, setPodcastVoiceMode] = useState<'system' | 'ai'>('ai');
+  const [isPodcastFetchingAiVoice, setIsPodcastFetchingAiVoice] = useState(false);
+  const [chapterPodcastExists, setChapterPodcastExists] = useState(false);
+
+  useEffect(() => {
+    const checkChapterPodcast = async () => {
+      const chapterKey = "chapter_" + (courseId || "default") + "_" + (lessonId || "default") + "_" + (testId || "test") + "_" + activeTab;
+      try {
+        const docRef = doc(db, 'generated_podcasts', chapterKey);
+        const docSnap = await getDoc(docRef);
+        setChapterPodcastExists(docSnap.exists());
+      } catch (err) {
+        console.warn("Failed checking chapter podcast existence", err);
+      }
+    };
+    
+    checkChapterPodcast();
+  }, [activeTab, courseId, lessonId, testId]);
+
+  // Synchronous play references
+  const podcastAudioRef = useRef<HTMLAudioElement | null>(null);
+  const isPodcastPlayingRef = useRef<boolean>(false);
+  const podcastTurnIndexRef = useRef<number>(-1);
+  const podcastAudioCacheRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    return () => {
+      window.speechSynthesis.cancel();
+      if (podcastAudioRef.current) {
+        podcastAudioRef.current.pause();
+      }
+    };
+  }, []);
+
+  const stopPodcastAudio = useCallback(() => {
+    setIsPodcastPlaying(false);
+    isPodcastPlayingRef.current = false;
+    window.speechSynthesis.cancel();
+    if (podcastAudioRef.current) {
+      podcastAudioRef.current.pause();
+      podcastAudioRef.current = null;
+    }
+    setIsPodcastFetchingAiVoice(false);
+  }, []);
+
+  const playPodcastSystemTTS = useCallback((turn: any, index: number, currentPodcast: any) => {
+    const spokenText = prepareTextForSpeech(turn.text);
+    const utterance = new SpeechSynthesisUtterance(spokenText);
+    utterance.lang = 'tr-TR';
+
+    const trVoices = window.speechSynthesis.getVoices().filter(v => v.lang.startsWith('tr-') || v.lang === 'tr');
+
+    if (turn.speakerId === 'A') {
+      // Deniz
+      const femaleVoice = trVoices.find(v => v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('yelda') || v.name.toLowerCase().includes('seda'));
+      if (femaleVoice) utterance.voice = femaleVoice;
+      else if (trVoices.length > 0) utterance.voice = trVoices[0];
+      utterance.pitch = 1.15;
+      utterance.rate = podcastPlaybackSpeed * 0.95;
+    } else {
+      // Mert Hoca
+      const maleVoice = trVoices.find(v => v.name.toLowerCase().includes('male') || v.name.toLowerCase().includes('tolga') || v.name.toLowerCase().includes('cem'));
+      if (maleVoice) utterance.voice = maleVoice;
+      else if (trVoices.length > 1) utterance.voice = trVoices[1];
+      else if (trVoices.length > 0) utterance.voice = trVoices[0];
+      utterance.pitch = 0.92;
+      utterance.rate = podcastPlaybackSpeed * 1.05;
+    }
+
+    utterance.onend = () => {
+      if (isPodcastPlayingRef.current && podcastTurnIndexRef.current === index) {
+        const nextIdx = index + 1;
+        if (nextIdx < currentPodcast.dialogue.length) {
+          playPodcastTurn(nextIdx, currentPodcast);
+        } else {
+          setIsPodcastPlaying(false);
+          isPodcastPlayingRef.current = false;
+          setPodcastTurnIndex(-1);
+        }
+      }
+    };
+
+    utterance.onerror = () => {
+      if (isPodcastPlayingRef.current && podcastTurnIndexRef.current === index) {
+        const nextIdx = index + 1;
+        if (nextIdx < currentPodcast.dialogue.length) {
+          playPodcastTurn(nextIdx, currentPodcast);
+        } else {
+          setIsPodcastPlaying(false);
+          isPodcastPlayingRef.current = false;
+          setPodcastTurnIndex(-1);
+        }
+      }
+    };
+
+    window.speechSynthesis.speak(utterance);
+  }, [podcastPlaybackSpeed]);
+
+  const playPodcastTurn = useCallback(async (index: number, currentPodcast: any) => {
+    if (!currentPodcast || index < 0 || index >= currentPodcast.dialogue.length) {
+      setIsPodcastPlaying(false);
+      isPodcastPlayingRef.current = false;
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+    if (podcastAudioRef.current) {
+      podcastAudioRef.current.pause();
+      podcastAudioRef.current = null;
+    }
+
+    setPodcastTurnIndex(index);
+    podcastTurnIndexRef.current = index;
+
+    const turn = currentPodcast.dialogue[index];
+
+    if (podcastVoiceMode === 'ai') {
+      setIsPodcastFetchingAiVoice(true);
+      const cacheKey = `${activePodcastId || 'chapter'}_${index}`;
+      let audioUrl = podcastAudioCacheRef.current[cacheKey];
+
+      try {
+        if (!audioUrl) {
+          const voiceName = (turn.speakerId === 'A') ? 'Kore' : 'Puck';
+          const base64Audio = await generateSpeech(turn.text, voiceName);
+          audioUrl = pcmToWavBlobUrl(base64Audio);
+          podcastAudioCacheRef.current[cacheKey] = audioUrl;
+        }
+
+        setIsPodcastFetchingAiVoice(false);
+
+        if (podcastTurnIndexRef.current !== index || !isPodcastPlayingRef.current) {
+          return;
+        }
+
+        const audio = new Audio(audioUrl);
+        podcastAudioRef.current = audio;
+        audio.playbackRate = podcastPlaybackSpeed;
+
+        audio.onended = () => {
+          if (isPodcastPlayingRef.current && podcastTurnIndexRef.current === index) {
+            const nextIdx = index + 1;
+            if (nextIdx < currentPodcast.dialogue.length) {
+              playPodcastTurn(nextIdx, currentPodcast);
+            } else {
+              setIsPodcastPlaying(false);
+              isPodcastPlayingRef.current = false;
+              setPodcastTurnIndex(-1);
+            }
+          }
+        };
+
+        audio.onerror = (e) => {
+          console.error("AI audio play error, fallback to TTS:", e);
+          setIsPodcastFetchingAiVoice(false);
+          playPodcastSystemTTS(turn, index, currentPodcast);
+        };
+
+        await audio.play();
+
+      } catch (err: any) {
+        console.error("AI speech synthesis failed, fallback to TTS:", err);
+        setIsPodcastFetchingAiVoice(false);
+        playPodcastSystemTTS(turn, index, currentPodcast);
+      }
+    } else {
+      playPodcastSystemTTS(turn, index, currentPodcast);
+    }
+  }, [podcastVoiceMode, podcastPlaybackSpeed, activePodcastId, playPodcastSystemTTS]);
+
+  const handlePlayQuestionPodcast = useCallback(async (question: Question) => {
+    stopPodcastAudio();
+
+    if (activePodcastId === question.id && activePodcast) {
+      setIsPodcastPlaying(true);
+      isPodcastPlayingRef.current = true;
+      playPodcastTurn(podcastTurnIndex >= 0 ? podcastTurnIndex : 0, activePodcast);
+      return;
+    }
+
+    const podcastKey = "question_" + (question.id || "temp_" + question.text.slice(0, 30).replace(/[^a-zA-Z0-9]/g, "_"));
+
+    setIsPodcastGenerating(true);
+    setActivePodcastId(question.id || 'unknown');
+    setActivePodcastType('question');
+    setPodcastTurnIndex(-1);
+
+    try {
+      // 1. Try to fetch from Firestore first
+      const docRef = doc(db, 'generated_podcasts', podcastKey);
+      const docSnap = await getDoc(docRef);
+
+      if (docSnap.exists()) {
+        const storedPodcast = docSnap.data();
+        setActivePodcast(storedPodcast);
+        setIsPodcastGenerating(false);
+        setIsPodcastPlaying(true);
+        isPodcastPlayingRef.current = true;
+        setTimeout(() => {
+          playPodcastTurn(0, storedPodcast);
+        }, 120);
+        return;
+      }
+
+      // 2. If it does not exist, check if user is admin
+      const isAdmin = userProfile?.role === 'admin';
+      if (!isAdmin) {
+        setIsPodcastGenerating(false);
+        setActivePodcastId(null);
+        setActivePodcastType(null);
+        alert("Bu soruya ait podcast henüz hazırlanmamış. Sadece yöneticiler yeni analiz podcasti üretebilir. Lütfen yöneticinizin oluşturmasını bekleyin.");
+        return;
+      }
+
+      // 3. User is admin, generate it
+      const qIndexInQuestions = questions.findIndex(q => q.id === question.id);
+      const questionNumber = qIndexInQuestions !== -1 ? qIndexInQuestions + 1 : 1;
+
+      const qTextClean = question.text.replace(/^\s*(?:(?:SORU|Soru|Question|S\.)\s*\d+\s*[:.-]*|\d+\s*[:.-]+\s*(?:SORU|Soru|Question|S\.)?|(?:SORU|Soru|Question)\s+)\s*/i, '');
+      const qOpts = question.options || [];
+      const qExpl = question.explanation || "Bu soru ve getirdiği çeldiriciler dikkatlice incelenmeli, analiz edilmelidir.";
+
+      const response = await generateQuestionPodcastScript(qTextClean, qOpts, qExpl, questionNumber, selectedModelId);
+      
+      // 4. Save to Firestore
+      await setDoc(docRef, response);
+
+      setActivePodcast(response);
+      setIsPodcastGenerating(false);
+
+      setIsPodcastPlaying(true);
+      isPodcastPlayingRef.current = true;
+      playPodcastTurn(0, response);
+    } catch (e: any) {
+      console.error(e);
+      alert("Soru podcasti oluşturulamadı: " + e.message);
+      setIsPodcastGenerating(false);
+      setActivePodcastId(null);
+      setActivePodcastType(null);
+    }
+  }, [activePodcastId, activePodcast, podcastTurnIndex, playPodcastTurn, stopPodcastAudio, userProfile, selectedModelId]);
+
+  const handlePlayChapterPodcast = useCallback(async () => {
+    stopPodcastAudio();
+
+    const chapterQuestions = questions.slice(activeTab * questionsPerTab, (activeTab + 1) * questionsPerTab);
+    const chapterKey = "chapter_" + (courseId || "default") + "_" + (lessonId || "default") + "_" + (testId || "test") + "_" + activeTab;
+
+    if (activePodcastId === chapterKey && activePodcast) {
+      setIsPodcastPlaying(true);
+      isPodcastPlayingRef.current = true;
+      playPodcastTurn(podcastTurnIndex >= 0 ? podcastTurnIndex : 0, activePodcast);
+      return;
+    }
+
+    setIsPodcastGenerating(true);
+    setActivePodcastId(chapterKey);
+    setActivePodcastType('chapter');
+    setPodcastTurnIndex(-1);
+
+    try {
+      // 1. Try to fetch from Firestore first
+      const docRef = doc(db, 'generated_podcasts', chapterKey);
+      const docSnap = await getDoc(docRef);
+
+      if (docSnap.exists()) {
+        const storedPodcast = docSnap.data();
+        setChapterPodcastExists(true);
+        setActivePodcast(storedPodcast);
+        setIsPodcastGenerating(false);
+        setIsPodcastPlaying(true);
+        isPodcastPlayingRef.current = true;
+        setTimeout(() => {
+          playPodcastTurn(0, storedPodcast);
+        }, 120);
+        return;
+      }
+
+      // 2. If it does not exist, check if user is admin
+      const isAdmin = userProfile?.role === 'admin';
+      if (!isAdmin) {
+        setIsPodcastGenerating(false);
+        setActivePodcastId(null);
+        setActivePodcastType(null);
+        alert("Bu bölüme ait toplu podcast henüz hazırlanmamış. Sadece yöneticiler yeni analiz podcasti üretebilir. Lütfen yöneticinizin oluşturmasını bekleyin.");
+        return;
+      }
+
+      // 3. User is admin, generate it
+      const questionsList = chapterQuestions.map(q => ({
+        text: q.text.replace(/^\s*(?:(?:SORU|Soru|Question|S\.)\s*\d+\s*[:.-]*|\d+\s*[:.-]+\s*(?:SORU|Soru|Question|S\.)?|(?:SORU|Soru|Question)\s+)\s*/i, ''),
+        options: q.options || [],
+        explanation: q.explanation || "Konunun tam anlaşılması gerekiyor."
+      }));
+
+      const chapterName = `${courseTitle} - ${lessonTitle} - Bölüm ${activeTab + 1}`;
+      const response = await generateChapterPodcastScript(questionsList, chapterName, selectedModelId);
+      
+      // 4. Save to Firestore
+      await setDoc(docRef, response);
+      setChapterPodcastExists(true);
+
+      setActivePodcast(response);
+      setIsPodcastGenerating(false);
+
+      setIsPodcastPlaying(true);
+      isPodcastPlayingRef.current = true;
+      playPodcastTurn(0, response);
+    } catch (e: any) {
+      console.error(e);
+      alert("Toplu bölüm podcasti oluşturulamadı: " + e.message);
+      setIsPodcastGenerating(false);
+      setActivePodcastId(null);
+      setActivePodcastType(null);
+    }
+  }, [questions, activeTab, questionsPerTab, activePodcastId, activePodcast, podcastTurnIndex, playPodcastTurn, stopPodcastAudio, courseTitle, lessonTitle, courseId, lessonId, testId, userProfile, selectedModelId]);
+
   // Create a fast lookup for global indices
   const questionToIndexMap = useMemo(() => {
     const map = new Map();
@@ -1081,13 +1912,19 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
       await saveTestResult(courseId, courseTitle, lessonId, lessonTitle, questions.length, scoreCount, testId, testTitle);
 
       // 2. Save Current Progress (Test State)
-      await saveTestState(lessonId, answers, testId);
+      await saveTestState(lessonId, answers, testId, true);
 
       // 3. Save Wrong Answers
-      const wrongAnswersToSave = questions.filter((q, idx) => {
+      const wrongAnswersToSave = questions.map((q, idx) => {
         const answer = answers[idx];
-        return q && answer !== undefined && answer !== q.correctAnswer;
-      });
+        if (q && answer !== undefined && answer !== q.correctAnswer) {
+          return {
+            ...q,
+            userWrongAnswer: answer
+          };
+        }
+        return null;
+      }).filter((q): q is any => q !== null);
 
       if (wrongAnswersToSave.length > 0) {
         await saveWrongAnswers(courseId, lessonId, lessonTitle, wrongAnswersToSave, testId);
@@ -1108,7 +1945,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     // But since it's just one write, it respects the quota concern
     if (Object.keys(answers).length > 0) {
       try {
-        await saveTestState(lessonId, answers, testId);
+        await saveTestState(lessonId, answers, testId, true);
       } catch (e) {
         console.warn("Progress save failed on exit:", e);
       }
@@ -1149,13 +1986,19 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                 ['#26ccff', '#a25afd', '#ff5e7e', '#88ff5a', '#fcff42', '#ffa62d', '#ff36ff']
       });
 
-      // Show 1 vocab card immediately
-      const vocabs = getRandomVocab(1, courseId, lessonId);
-      if (vocabs.length > 0) setVocabQueue(prev => [...prev, ...vocabs]);
+      // Show vocab cards based on consent
+      if (vocabConsentRef.current === 'accepted') {
+        // Show 1 vocab card immediately
+        const vocabs = getRandomVocab(1, courseId, lessonId);
+        if (vocabs.length > 0) setVocabQueue(prev => [...prev, ...vocabs]);
+      }
     } else {
-      // Show 2 vocab cards for wrong answer immediately
-      const vocabs = getRandomVocab(2, courseId, lessonId);
-      if (vocabs.length > 0) setVocabQueue(prev => [...prev, ...vocabs]);
+      // Show vocab cards based on consent
+      if (vocabConsentRef.current === 'accepted') {
+        // Show 2 vocab cards for wrong answer immediately
+        const vocabs = getRandomVocab(2, courseId, lessonId);
+        if (vocabs.length > 0) setVocabQueue(prev => [...prev, ...vocabs]);
+      }
     }
     
     // PROGRESS SAVING REMOVED FROM HERE - Now in handleFinish
@@ -1189,7 +2032,97 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
   const memoizedCleanText = useCallback((text: string) => cleanText(text), []);
   const memoizedCleanOptionText = useCallback((text: string) => cleanOptionText(text), []);
 
-  const Header = useMemo(() => () => null, []);
+  const Header = useMemo(() => () => {
+    const chapterKey = "chapter_" + (courseId || "default") + "_" + (lessonId || "default") + "_" + (testId || "test") + "_" + activeTab;
+    const isThisPlaying = activePodcastId === chapterKey && isPodcastPlaying;
+    const isAdmin = userProfile?.role === 'admin';
+    
+    return (
+      <div className="w-full max-w-4xl mx-auto px-4 pt-4 mb-4">
+        <div className="bg-gradient-to-r from-indigo-900/90 via-purple-900/95 to-indigo-950/90 border border-indigo-800/40 rounded-[2.5rem] p-6 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-4 text-white relative overflow-hidden backdrop-blur-md">
+          {/* Sparkles / Ambient glows */}
+          <div className="absolute top-0 right-0 p-4 opacity-[0.05] scale-[2.5] rotate-12 pointer-events-none text-purple-400">
+            <Sparkles className="w-16 h-16 animate-pulse" />
+          </div>
+          
+          <div className="flex items-center gap-4 text-left">
+            <div className={`w-14 h-14 rounded-[1.5rem] ${isThisPlaying ? 'bg-purple-600 animate-spin-slow' : 'bg-indigo-950'} border border-indigo-700/50 flex items-center justify-center text-indigo-300 shrink-0 shadow-lg`}>
+              <Volume2 className={isThisPlaying ? "animate-pulse" : ""} size={24} />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-base tracking-tight flex items-center gap-2">
+                <span>🎧 Bölüm {activeTab + 1} Yapay Zeka Podcasti</span>
+                <span className="text-[10px] bg-purple-950 border border-purple-800/60 text-purple-300 px-2.5 py-0.5 rounded-full font-bold">SırçaLM</span>
+                {chapterPodcastExists && (
+                  <span className="text-[9px] bg-emerald-950 border border-emerald-800/60 text-emerald-400 px-2.5 py-0.5 rounded-full font-black uppercase">HAZIR</span>
+                )}
+              </h3>
+              <p className="text-xs text-indigo-200/85 mt-1 leading-relaxed max-w-xl">
+                Bölüm {activeTab + 1} içindeki tüm soruları sesli bir tartışma programına dönüştürün! Deniz ve Mert Hoca tüm çeldiricileri ve doğru şıkkı, bir öğrenciye açıklar gibi konunun tam püf noktalarıyla seslendirir.
+              </p>
+              {userProfile?.role === 'admin' && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] font-extrabold text-indigo-300 uppercase tracking-wider">Yönetici Model Entegrasyonu:</span>
+                  <select
+                    value={selectedModelId}
+                    onChange={(e) => setSelectedModelId(e.target.value)}
+                    className="bg-indigo-950/80 border border-indigo-700/60 text-indigo-200 rounded-lg px-2.5 py-1 text-[10px] font-bold focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                  >
+                    {UPLOADER_MODELS.map(model => (
+                      <option key={model.id} value={model.id} className="bg-indigo-950 text-indigo-100">
+                        {model.name} — {model.desc}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+          
+          <button
+            onClick={handlePlayChapterPodcast}
+            disabled={(isPodcastGenerating && activePodcastId === chapterKey) || (!isAdmin && !chapterPodcastExists)}
+            className={`w-full sm:w-auto px-6 py-3.5 rounded-[1.25rem] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 border-2 transition-all shadow-lg select-none active:scale-95 shrink-0 ${
+              isThisPlaying 
+                ? 'bg-purple-600 border-purple-400 text-white shadow-purple-500/20 scale-103' 
+                : chapterPodcastExists
+                ? 'bg-gradient-to-r from-emerald-500 via-teal-600 to-indigo-600 border-none text-white hover:brightness-110 active:scale-95'
+                : (!isAdmin && !chapterPodcastExists)
+                ? 'bg-neutral-800/80 border-neutral-700/50 text-neutral-500 cursor-not-allowed opacity-50 shadow-none'
+                : 'bg-white border-white text-indigo-950 hover:bg-neutral-100 active:bg-neutral-200'
+            }`}
+          >
+            {isPodcastGenerating && activePodcastId === chapterKey ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin text-purple-900" />
+                <span>Podcast Üretiliyor...</span>
+              </>
+            ) : isThisPlaying ? (
+              <>
+                <Square className="w-4 h-4 fill-current animate-pulse" />
+                <span>Durdur</span>
+              </>
+            ) : chapterPodcastExists ? (
+              <>
+                <Volume2 className="w-4 h-4 text-emerald-200 animate-pulse" />
+                <span>Bölüm Podcasti Oynat</span>
+              </>
+            ) : (!isAdmin && !chapterPodcastExists) ? (
+              <>
+                <VolumeX className="w-4 h-4 text-neutral-500" />
+                <span>Podcast Hazırlanmadı</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4 text-indigo-600" />
+                <span>Bölüm Podcasti Başlat</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    );
+  }, [viewMode, activeTab, activePodcastId, isPodcastPlaying, isPodcastGenerating, courseTitle, lessonTitle, questions, handlePlayChapterPodcast, selectedModelId, setSelectedModelId, userProfile, courseId, lessonId, testId, chapterPodcastExists]);
 
   const toggleFullScreen = useCallback(() => {
     if (!document.fullscreenElement) {
@@ -1204,44 +2137,20 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
   }, []);
 
   useEffect(() => {
-    // Initial scroll and hide address bar attempts
-    window.scrollTo(0, 1);
-    
-    // Attempt full screen on mount if possible
-    const enterFull = async () => {
-      try {
-        if (!document.fullscreenElement) {
-          await document.documentElement.requestFullscreen();
-        }
-      } catch (e) {}
-    };
-    enterFull();
-
-    // Browser restriction fallback: trigger full screen on first user interaction
-    // We also make the interactive area larger for better mobile UX
-    const handleFirstInteraction = () => {
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
-      }
-      window.scrollTo(0, 1); // Re-trigger scroll to hide address bar
-      window.removeEventListener('touchstart', handleFirstInteraction);
-      window.removeEventListener('mousedown', handleFirstInteraction);
-    };
-    window.addEventListener('touchstart', handleFirstInteraction, { passive: true });
-    window.addEventListener('mousedown', handleFirstInteraction);
+    // Initial scroll attempts
+    window.scrollTo(0, 0);
 
     // Hide scrollbars on body when in test mode for cleaner look
     document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehaviorY = 'contain';
+    document.documentElement.style.overscrollBehaviorY = 'contain';
+    (window as any).isSircaTestPlayerActive = true;
 
     return () => {
-      window.removeEventListener('touchstart', handleFirstInteraction);
-      window.removeEventListener('mousedown', handleFirstInteraction);
       document.body.style.overflow = '';
-      
-      // Exit fullscreen when leaving test if user wants
-      if (document.fullscreenElement) {
-        document.exitFullscreen().catch(() => {});
-      }
+      document.body.style.overscrollBehaviorY = '';
+      document.documentElement.style.overscrollBehaviorY = '';
+      (window as any).isSircaTestPlayerActive = false;
     };
   }, []);
 
@@ -1269,40 +2178,67 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
             disabled={activeTab === 0}
             className="px-8 py-4 bg-white border border-neutral-200 rounded-2xl font-bold disabled:opacity-30 hover:bg-neutral-50 transition-all duration-75 active:scale-95"
           >
-            Önceki Bölüm
+            {isSummary ? 'Önceki Bilgi' : 'Önceki Bölüm'}
           </button>
           {activeTab < totalTabs - 1 ? (
             <button 
               onClick={() => { setActiveTab(prev => prev + 1); scrollToTabs(); }}
-              className="px-8 py-4 bg-neutral-900 text-white rounded-2xl font-bold hover:shadow-lg transition-all duration-75 active:scale-95"
+              className="px-8 py-4 bg-indigo-600 text-white rounded-2xl font-bold hover:shadow-lg hover:bg-indigo-700 transition-all duration-75 active:scale-95 flex items-center space-x-2"
             >
-              Sonraki Bölüm
+              <span>{isSummary ? 'Öğrendim, Sonraki Bilgi' : 'Sonraki Bölüm'}</span>
+              <ChevronRight className="w-5 h-5 text-indigo-100" />
             </button>
           ) : (
             <button 
-              onClick={handleFinish}
-              className="px-8 py-4 bg-green-600 text-white rounded-2xl font-bold hover:shadow-lg transition-all duration-75 active:scale-95"
+              onClick={isSummary ? handleClose : handleFinish}
+              className={`px-8 py-4 ${isSummary ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110' : 'bg-green-600 hover:bg-green-700'} text-white rounded-2xl font-bold hover:shadow-lg transition-all duration-75 active:scale-95 flex items-center space-x-2`}
             >
-              Testi Bitir
+              <span>{isSummary ? 'Konu Anlatımını Tamamla!' : 'Testi Bitir'}</span>
             </button>
           )}
         </div>
       )}
 
-      <button 
-        onClick={handleFinish}
-        className="px-12 py-5 bg-green-600 text-white rounded-2xl font-black text-sm uppercase tracking-widest hover:shadow-2xl hover:shadow-green-500/30 transition-all duration-75 active:scale-95"
-      >
-        {viewMode === 'continuous' ? 'Tüm Testi Bitir ve Sonuçları Gör' : 'Testi Bitir ve Sonuçları Gör'}
-      </button>
+      {!isSummary && (
+        <button 
+          onClick={handleFinish}
+          className="px-12 py-5 bg-green-600 text-white rounded-2xl font-black text-sm uppercase tracking-widest hover:shadow-2xl hover:shadow-green-500/30 transition-all duration-75 active:scale-95"
+        >
+          {viewMode === 'continuous' ? 'Tüm Testi Bitir ve Sonuçları Gör' : 'Testi Bitir ve Sonuçları Gör'}
+        </button>
+      )}
+
+      {isSummary && (
+        <button 
+          onClick={handleClose}
+          className="px-12 py-5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:brightness-110 text-white rounded-2xl font-black text-sm uppercase tracking-widest hover:shadow-indigo-500/20 hover:shadow-2xl transition-all duration-75 active:scale-95 flex items-center space-x-2"
+        >
+          <CheckCircle className="w-5 h-5 text-indigo-100 animate-pulse" />
+          <span>Konu Özeti Çalışmasını Bitir & Çık</span>
+        </button>
+      )}
+
       <button 
         onClick={handleClose}
         className="text-neutral-400 hover:text-neutral-900 font-bold text-sm transition-colors duration-75 active:scale-95 uppercase tracking-tighter"
       >
-        Testten Çık ve Listeye Dön
+        {isSummary ? 'Çalışmayı Kapat ve Listeye Dön' : 'Testten Çık ve Listeye Dön'}
       </button>
     </div>
-  ), [viewMode, showWrongOnly, activeTab, totalTabs, handleFinish, handleClose]);
+  ), [viewMode, showWrongOnly, activeTab, totalTabs, handleFinish, handleClose, isSummary]);
+
+  const handleDeleteQuestionFromTest = async (questionId: string) => {
+    if (!canEditQuestion) return;
+    if (!confirm("Bu soruyu silmek istediğine emin misin? (Özellikle AI ile üretilmiş bir soruysa tamamen silinir)")) return;
+    try {
+      await deleteDoc(doc(db, 'courses', courseId, 'lessons', lessonId, 'questions', questionId));
+      if (onQuestionDeleted) onQuestionDeleted(questionId);
+      setCelebration({ text: "Soru Seçili Testten Silindi!", visible: true });
+      setTimeout(() => setCelebration(prev => ({...prev, visible: false})), 2000);
+    } catch (e: any) {
+      alert("Silinirken hata oluştu: " + e.message);
+    }
+  };
 
   const ItemContent = useCallback((index: number, question: Question) => {
     const globalIdx = viewMode === 'continuous' || showWrongOnly 
@@ -1335,10 +2271,19 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
           AVAILABLE_MODELS={UPLOADER_MODELS}
           cleanText={memoizedCleanText}
           cleanOptionText={memoizedCleanOptionText}
+          canEditQuestion={canEditQuestion}
+          onDeleteQuestion={handleDeleteQuestionFromTest}
+          activePodcastId={activePodcastId}
+          isPodcastPlaying={isPodcastPlaying}
+          isPodcastGenerating={isPodcastGenerating}
+          onPlayQuestionPodcast={handlePlayQuestionPodcast}
+          onStopQuestionPodcast={stopPodcastAudio}
+          userProfile={userProfile}
+          isBranchExam={isBranchExam}
         />
       </div>
     );
-  }, [viewMode, showWrongOnly, questionToIndexMap, activeTab, questionsPerTab, answers, showResult, showAllAnswers, theme, onSelectOption, onResetAnswer, onAskSirca, hasAiAccess, hasLiveAudioAccess, showAIContent, selectedModelId, UPLOADER_MODELS, memoizedCleanText, memoizedCleanOptionText]);
+  }, [viewMode, showWrongOnly, questionToIndexMap, activeTab, questionsPerTab, answers, showResult, showAllAnswers, theme, onSelectOption, onResetAnswer, onAskSirca, hasAiAccess, hasLiveAudioAccess, showAIContent, selectedModelId, UPLOADER_MODELS, memoizedCleanText, memoizedCleanOptionText, canEditQuestion, activePodcastId, isPodcastPlaying, isPodcastGenerating, handlePlayQuestionPodcast, stopPodcastAudio, userProfile, isBranchExam]);
 
   // Theme selection logic now handled via setThemeById in ThemeContext
 
@@ -1481,18 +2426,18 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
         const correctOption = currentChatQuestion.options ? String.fromCharCode(65 + currentChatQuestion.correctAnswer) : '?';
         const contextMessage = `**ANALİZ EDİLEN SORU:**\n\n${currentChatQuestion.text}\n\n**SEÇENEKLER:**\n${optionsText}\n\n**DOĞRU CEVAP:** ${correctOption}`;
         
-        await saveQuestionChatMessage(currentChatQuestion.courseId, currentChatQuestion.lessonId, currentChatQuestion.id, 'user', contextMessage);
+        await saveQuestionChatMessage(currentChatQuestion.courseId || courseId, currentChatQuestion.lessonId || lessonId, currentChatQuestion.id, 'user', contextMessage);
         // Also save virtual greeting as a real one now that interaction started
         if (virtualGreetingMsg) {
-          await saveQuestionChatMessage(currentChatQuestion.courseId, currentChatQuestion.lessonId, currentChatQuestion.id, 'model', virtualGreetingMsg.text, selectedModelId);
+          await saveQuestionChatMessage(currentChatQuestion.courseId || courseId, currentChatQuestion.lessonId || lessonId, currentChatQuestion.id, 'model', virtualGreetingMsg.text, selectedModelId);
         }
       }
 
       // Save user message to Firestore
       if (!retryMessage) {
         await saveQuestionChatMessage(
-          currentChatQuestion.courseId, 
-          currentChatQuestion.lessonId, 
+          currentChatQuestion.courseId || courseId, 
+          currentChatQuestion.lessonId || lessonId, 
           currentChatQuestion.id, 
           'user', 
           messageToUse,
@@ -1512,6 +2457,8 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
         aiContextHistory.push({ role: 'user', text: messageToUse });
       }
 
+      let actualModelSucceeded = selectedModelId;
+
       // 3. Call AI with STREAMING
       const fullResponseText = await streamSircaAI(
         currentChatQuestion, 
@@ -1524,22 +2471,34 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
             const newHistory = [...prev];
             const lastMsg = newHistory[newHistory.length - 1];
             if (lastMsg && lastMsg.role === 'model') {
-              newHistory[newHistory.length - 1] = { ...lastMsg, text: aiResponseText };
+              newHistory[newHistory.length - 1] = { ...lastMsg, text: aiResponseText, modelId: actualModelSucceeded };
             }
             return newHistory;
           });
         },
-        imagesToUse.length > 0 ? imagesToUse : undefined
+        imagesToUse.length > 0 ? imagesToUse : undefined,
+        (actualModelId) => {
+          actualModelSucceeded = actualModelId;
+          setSelectedModelId(actualModelId);
+          setChatHistory(prev => {
+            const newHistory = [...prev];
+            const lastMsg = newHistory[newHistory.length - 1];
+            if (lastMsg && lastMsg.role === 'model') {
+              newHistory[newHistory.length - 1] = { ...lastMsg, modelId: actualModelId };
+            }
+            return newHistory;
+          });
+        }
       );
       
       // 4. Save COMPLETE model response to Firestore
       const modelSaveId = await saveQuestionChatMessage(
-        currentChatQuestion.courseId, 
-        currentChatQuestion.lessonId, 
+        currentChatQuestion.courseId || courseId, 
+        currentChatQuestion.lessonId || lessonId, 
         currentChatQuestion.id, 
         'model', 
         fullResponseText,
-        selectedModelId
+        actualModelSucceeded
       );
 
       // Final UI update with saved ID
@@ -1547,7 +2506,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
         const newHistory = [...prev];
         const lastMsg = newHistory[newHistory.length - 1];
         if (lastMsg && lastMsg.role === 'model') {
-          newHistory[newHistory.length - 1] = { ...lastMsg, text: fullResponseText, id: modelSaveId || undefined };
+          newHistory[newHistory.length - 1] = { ...lastMsg, text: fullResponseText, modelId: actualModelSucceeded, id: modelSaveId || undefined };
         }
         return newHistory;
       });
@@ -1573,7 +2532,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     const compositeId = `${currentUserId}_${stateId}`;
     localStorage.removeItem(`test_state_${compositeId}`);
     
-    await saveTestState(lessonId, {}, testId);
+    await saveTestState(lessonId, {}, testId, true);
     setShowResetConfirm(false);
   }, [lessonId, testId, currentUserId]);
 
@@ -1665,6 +2624,103 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
         )}
       </AnimatePresence>
 
+      {/* Session Branch Exam Modal */}
+      <AnimatePresence>
+        {showSessionBranchModal && (
+          <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0, y: 15 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.95, opacity: 0, y: 15 }}
+              className="bg-white rounded-[2.5rem] p-6 md:p-8 w-full max-w-md shadow-2xl border border-neutral-150 text-center relative overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-neutral-100 pb-4 mb-6">
+                <div className="flex items-center space-x-3">
+                  <div className="w-10 h-10 bg-purple-50 rounded-xl flex items-center justify-center text-purple-650">
+                    <Sparkles className="w-5 h-5 text-purple-500 animate-pulse" />
+                  </div>
+                  <div className="text-left">
+                    <h3 className="font-extrabold text-sm uppercase tracking-tight text-neutral-900">Branş Denemesi Oluştur</h3>
+                    <p className="text-[9px] font-bold text-neutral-400 uppercase tracking-widest mt-0.5">Mevcut Seans Yanlışları</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => setShowSessionBranchModal(false)}
+                  className="text-neutral-400 hover:text-neutral-700 transition-colors uppercase font-black text-[9px] tracking-wider"
+                >
+                  Kapat
+                </button>
+              </div>
+
+              {sessionBranchSuccessMsg ? (
+                <div className="space-y-6 py-4">
+                  <div className="w-16 h-16 bg-green-50 rounded-full flex items-center justify-center text-green-500 mx-auto border border-green-150 shadow-inner">
+                    <CheckCircle className="w-8 h-8" />
+                  </div>
+                  <div className="space-y-2">
+                    <h4 className="text-sm font-black text-neutral-900 uppercase tracking-tight">Kişisel Sınav Hazır!</h4>
+                    <p className="text-[11px] font-medium text-neutral-600 leading-relaxed px-4">
+                      {sessionBranchSuccessMsg}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setShowSessionBranchModal(false)}
+                    className="w-full py-3.5 bg-neutral-900 rounded-2xl text-white text-xs font-black uppercase tracking-widest cursor-pointer hover:bg-neutral-800 transition-colors"
+                  >
+                    Kapat
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-5 text-left">
+                  <p className="text-[11px] text-neutral-500 font-bold leading-relaxed uppercase">
+                    Mevcut test seansında yaptığınız yanlış cevaplar otomatik olarak bu branş denemesine kaydedilecektir. Deneme sınavı başlığı seçin:
+                  </p>
+                  
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] uppercase font-black tracking-wider text-neutral-400 block ml-1">DENEME BAŞLIĞI</label>
+                    <input 
+                      type="text"
+                      placeholder="Ör: İngilizce Yanlış Seansım"
+                      value={sessionBranchTitle}
+                      onChange={(e) => setSessionBranchTitle(e.target.value)}
+                      disabled={isSavingSessionBranch}
+                      className="w-full px-4 py-3 bg-neutral-50 hover:bg-neutral-100/70 focus:bg-white text-neutral-850 font-bold text-xs uppercase tracking-wide border-2 border-neutral-200 focus:border-purple-500 focus:outline-none rounded-xl transition-all"
+                    />
+                  </div>
+
+                  <div className="flex gap-3 pt-4 border-t border-neutral-100">
+                    <button
+                      onClick={() => setShowSessionBranchModal(false)}
+                      disabled={isSavingSessionBranch}
+                      className="flex-1 py-3.5 bg-white border-2 border-neutral-200 text-neutral-500 font-extrabold text-[10px] uppercase tracking-widest rounded-xl hover:bg-neutral-50 active:scale-95 transition-all text-center"
+                    >
+                      Vazgeç
+                    </button>
+                    <button
+                      onClick={handleSaveSessionBranchExam}
+                      disabled={isSavingSessionBranch || !sessionBranchTitle.trim()}
+                      className="flex-1 py-3.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-extrabold text-[10px] uppercase tracking-widest rounded-xl hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-1.5 shadow-md hover:shadow-lg disabled:opacity-40"
+                    >
+                      {isSavingSessionBranch ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Kaydediliyor...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Oluştur</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       <AnimatePresence>
         {showLiveAudio && (
           <SircaLiveAudio 
@@ -1731,6 +2787,53 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
         )}
       </AnimatePresence>
 
+      {/* Vocab Consent Prompt */}
+      <AnimatePresence>
+        {showVocabPrompt && (
+          <div className="fixed inset-0 z-[500] flex items-center justify-center p-6 bg-neutral-950/80 backdrop-blur-lg pointer-events-auto">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 20 }}
+              className="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl flex flex-col items-center text-center relative overflow-hidden"
+            >
+              <div className={`absolute top-0 w-full h-3 ${theme.bg}`} />
+              <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-6 shadow-xl ${theme.bg} text-white`}>
+                <Languages className="w-8 h-8" />
+              </div>
+              <h3 className="text-xl font-black text-neutral-900 mb-3 tracking-tight">Oyunlaştırılmış Öğrenim</h3>
+              <p className="text-sm font-medium text-neutral-600 mb-8 leading-relaxed">
+                Öğrenme sürecini desteklemek için her sorudan sonra İngilizce kelime kartları görmek ister misin?
+              </p>
+              <div className="flex flex-col w-full space-y-3">
+                <button
+                  onClick={() => {
+                    setVocabConsentState('accepted');
+                    localStorage.setItem('vocab_consent', 'accepted');
+                    vocabConsentRef.current = 'accepted';
+                    setShowVocabPrompt(false);
+                  }}
+                  className={`w-full py-4 rounded-xl font-black text-sm uppercase tracking-widest text-white shadow-lg transition-transform active:scale-95 ${theme.bg} hover:opacity-90`}
+                >
+                  Evet, İsterim
+                </button>
+                <button
+                  onClick={() => {
+                    setVocabConsentState('declined');
+                    localStorage.setItem('vocab_consent', 'declined');
+                    vocabConsentRef.current = 'declined';
+                    setShowVocabPrompt(false);
+                  }}
+                  className="w-full py-4 rounded-xl font-black text-sm uppercase tracking-widest bg-neutral-100 text-neutral-500 hover:bg-neutral-200 hover:text-neutral-700 transition-colors active:scale-95"
+                >
+                  Hayır, Teşekkürler
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* sticky header container */}
       <div ref={headerRef} className="fixed top-0 left-0 w-full z-[125] shadow-xl transition-all duration-300 ease-out">
         {/* Brand Bar (Dynamic Color) */}
@@ -1756,14 +2859,8 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
           </div>
 
           <div className="flex items-center space-x-1 z-20">
-            {/* Full Screen Toggle */}
-            <button 
-              onClick={toggleFullScreen}
-              className="bg-white/10 hover:bg-white/20 text-white p-1.5 rounded-md transition-all active:scale-95 flex items-center justify-center"
-              title="Tam Ekran"
-            >
-              <Maximize2 className="w-3 h-3 md:w-4 md:h-4" />
-            </button>
+
+
 
             {/* Pencil (Drawing) Toggle */}
             <button 
@@ -1790,6 +2887,29 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
               title={showAIContent ? "AI Açıklamaları Gizle" : "AI Açıklamaları Göster"}
             >
               {showAIContent ? <Eye className="w-3 h-3 md:w-4 md:h-4" /> : <EyeOff className="w-3 h-3 md:w-4 md:h-4 text-white/70" />}
+            </button>
+
+            {/* Vocabulary Toggle Button */}
+            <button 
+              onClick={() => {
+                const newVal = vocabConsent === 'accepted' ? 'declined' : 'accepted';
+                setVocabConsentState(newVal);
+                localStorage.setItem('vocab_consent', newVal);
+                setCelebration({ 
+                  text: newVal === 'accepted' ? "Kelime Kartları Aktif!" : "Kelime Kartları Kapatıldı!", 
+                  visible: true 
+                });
+                setTimeout(() => setCelebration(prev => ({ ...prev, visible: false })), 2000);
+              }}
+              className={`p-1.5 rounded-md transition-all active:scale-95 flex items-center space-x-1 shadow-lg ${
+                vocabConsent === 'accepted' 
+                  ? 'bg-emerald-600/60 hover:bg-emerald-600 text-white ring-1 ring-white/30' 
+                  : 'bg-white/10 hover:bg-white/20 text-white shadow-inner'
+              }`}
+              title={vocabConsent === 'accepted' ? "Kelime Kartlarını Devre Dışı Bırak" : "Kelime Kartlarını Aktif Et"}
+            >
+              <Languages className="w-3 h-3 md:w-4 md:h-4" />
+              <span className="hidden sm:inline text-[8px] font-black uppercase">Kartlar: {vocabConsent === 'accepted' ? 'Açık' : 'Kapalı'}</span>
             </button>
 
             {/* Live Audio Toggle */}
@@ -1890,21 +3010,21 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
         </div>
 
         {/* Commands Bar */}
-        <div className={`commands-bar transition-all duration-300 ${theme.subColor} border-b border-black/5 py-1.5 px-4 shadow-sm flex items-center justify-center space-x-1.5 md:space-x-4`}>
+        <div className={`commands-bar transition-all duration-300 ${theme.subColor} border-b border-black/5 py-1.5 w-full shadow-sm overflow-x-auto no-scrollbar flex items-center justify-start md:justify-center space-x-2 px-3`}>
           <button 
             onClick={() => {
-              setShowAllAnswers(!showAllAnswers);
-              // Force re-render of current visible items by slightly nudging scroll
-              if (containerRef.current) {
-                containerRef.current.scrollTop += 1;
-                setTimeout(() => { if (containerRef.current) containerRef.current.scrollTop -= 1; }, 50);
-              }
+               setShowAllAnswers(!showAllAnswers);
+               // Force re-render of current visible items by slightly nudging scroll
+               if (containerRef.current) {
+                 containerRef.current.scrollTop += 1;
+                 setTimeout(() => { if (containerRef.current) containerRef.current.scrollTop -= 1; }, 50);
+               }
             }}
-            className={`text-[9px] md:text-[11px] font-black px-3 py-1.5 rounded flex items-center space-x-1.5 shadow-sm active:scale-90 transition-all duration-75 border border-black/5 ${
+            className={`flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-black px-3 rounded-lg flex items-center space-x-1 shadow-md active:scale-90 transition-all duration-75 border border-black/5 ${
               showAllAnswers ? 'bg-red-500 text-white' : 'bg-white text-red-800'
             }`}
           >
-            <Eye className="w-3.5 h-3.5" />
+            <Eye className="w-3 h-3" />
             <span>CEVAPLAR</span>
           </button>
 
@@ -1925,21 +3045,21 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                 });
               }
             }}
-            className={`text-[10px] md:text-[13px] font-bold px-5 py-2.5 rounded-2xl flex items-center space-x-2.5 shadow-lg active:scale-90 transition-all duration-75 border-2 ${
+            className={`flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-black px-3 rounded-lg flex items-center space-x-1.5 shadow-md active:scale-90 transition-all duration-75 border-2 ${
               viewMode === 'continuous' 
                 ? 'bg-green-600 text-white border-green-400' 
                 : 'bg-white text-green-700 border-green-100 hover:border-green-300'
             }`}
           >
-            <div className={`w-2.5 h-2.5 rounded-full ${viewMode === 'continuous' ? 'bg-white shadow-[0_0_8px_white]' : 'bg-green-500'}`} />
+            <div className={`w-2 h-2 rounded-full ${viewMode === 'continuous' ? 'bg-white shadow-[0_0_6px_white]' : 'bg-green-500'}`} />
             <span className="tracking-wide">{viewMode === 'continuous' ? 'TÜMÜ' : 'TEK TEK'}</span>
           </button>
 
           <button 
             onClick={() => setShowResetConfirm(true)}
-            className="text-[9px] md:text-[11px] font-black px-3 py-1.5 rounded flex items-center space-x-1.5 shadow-sm active:scale-95 transition-all border border-red-200 bg-white text-red-600 hover:bg-red-50"
+            className="flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-black px-3 rounded-lg flex items-center space-x-1 shadow-md active:scale-95 transition-all border border-red-200 bg-white text-red-600 hover:bg-neutral-50"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3 h-3" />
             <span>SIFIRLA</span>
           </button>
 
@@ -1957,13 +3077,26 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                 }
               });
             }}
-            className={`text-[9px] md:text-[11px] font-black px-3 py-1.5 rounded flex items-center space-x-1.5 shadow-sm active:scale-90 transition-all duration-75 border border-black/5 ${
+            className={`flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-black px-3 rounded-lg flex items-center space-x-1 shadow-md active:scale-90 transition-all duration-75 border border-black/5 ${
               showWrongOnly ? 'bg-red-600 text-white' : 'bg-white text-red-800'
             }`}
           >
-            <AlertCircle className="w-3.5 h-3.5" />
+            <AlertCircle className="w-3 h-3" />
             <span>YANLIŞLAR</span>
           </button>
+
+          {showWrongOnly && filteredQuestions.length > 0 && (
+            <button 
+              onClick={(e) => {
+                e.stopPropagation();
+                startCreateBranchExamFromSession();
+              }}
+              className="flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-extrabold px-3 rounded-lg flex items-center space-x-1 shadow-md active:scale-90 transition-all bg-gradient-to-r from-purple-600 to-indigo-600 text-white border border-purple-500/20"
+            >
+              <Sparkles className="w-3 h-3 text-yellow-300 animate-pulse" />
+              <span>DENEME YAP ({filteredQuestions.length})</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1973,6 +3106,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
           ref={containerRef}
           onScroll={handleScroll}
           className="h-full relative overflow-y-auto no-scrollbar scroll-smooth pt-[160px] md:pt-[220px]"
+          style={{ overscrollBehaviorY: 'contain' }}
         >
           <DrawingCanvas 
             isActive={isDrawingMode} 
@@ -2050,6 +3184,20 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
               <ArrowUp className="w-6 h-6" />
             </motion.button>
           )}
+
+          <motion.button
+            initial={{ opacity: 0, scale: 0.5, y: 20 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            whileTap={{ scale: 0.9 }}
+            onClick={() => setShowKpssAtlas(true)}
+            className="w-14 h-14 bg-gradient-to-tr from-indigo-600 to-sky-500 text-white rounded-full shadow-2xl flex items-center justify-center transition-all group relative border border-white/20 hover:scale-105 active:scale-95 cursor-pointer"
+            title="KPSS Coğrafya & Tarih Atlası"
+          >
+            <Globe className="w-6 h-6 group-hover:rotate-45 transition-transform" />
+            <span className="absolute -top-1 -right-1 bg-red-500 text-white font-black text-[9px] px-1.5 py-0.5 rounded-full animate-bounce">
+              YENİ
+            </span>
+          </motion.button>
           
           <motion.button
             initial={{ opacity: 0, scale: 0.5, y: 20 }}
@@ -2066,36 +3214,16 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
       <AnimatePresence>
         {showSircaChat && (
           <div key="sirca-container-wrapper" className="fixed inset-0 z-[200] pointer-events-none flex items-start justify-center">
-            {/* Backdrop - Moved outside of Wrapper to keep it stable during viewport changes */}
+            {/* Backdrop - Stable and high-performance without backdrop-blur to prevent mobile GPU repaint blackout glitches on virtual keyboard rise */}
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="absolute inset-0 bg-black/80 backdrop-blur-md pointer-events-auto"
+              className="fixed inset-0 bg-neutral-900/70 pointer-events-auto bg-opacity-70"
               onClick={() => setShowSircaChat(false)}
             />
             
             <SircaChatWrapper show={showSircaChat}>
-              {(vHeight, vOffset) => (
-                <motion.div
-                  initial={{ y: '20%', opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  exit={{ y: '20%', opacity: 0 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 400 }}
-                  className="bg-white w-full h-full md:max-w-4xl md:h-[85vh] md:mt-10 md:rounded-[2.5rem] shadow-[0_0_50px_rgba(0,0,0,0.5)] flex flex-col overflow-hidden relative pointer-events-auto"
-                  style={{ 
-                    height: vHeight,
-                    transform: `translateY(${vOffset}px)`,
-                    position: 'fixed',
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    margin: '0 auto',
-                    willChange: 'transform, height',
-                    backfaceVisibility: 'hidden'
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
               {/* Header */}
               <div className={`p-5 border-b border-neutral-100 flex items-center justify-between ${theme.bg} text-white`}>
                 <div className="flex items-center space-x-3">
@@ -2126,6 +3254,34 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                   >
                     <XCircle className="w-6 h-6" />
                   </button>
+                </div>
+              </div>
+
+              {/* STICKY MODEL CONTROLLER (Always accessible, no need to scroll to top) */}
+              <div className="bg-white border-b border-neutral-200/60 px-4 py-2 flex items-center shadow-sm shrink-0 z-30 w-full overflow-hidden">
+                <div className="flex items-center space-x-1 shrink-0 mr-3 text-neutral-400">
+                  <Bot className="w-4 h-4 text-blue-500 shrink-0" />
+                  <span className="text-[10px] font-black uppercase tracking-wider hidden sm:inline">Aktif Zeka:</span>
+                </div>
+                <div className="flex-1 overflow-x-auto no-scrollbar flex items-center space-x-1.5 py-1">
+                  {UPLOADER_MODELS.map((model) => {
+                    const isActive = selectedModelId === model.id;
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        onClick={() => setSelectedModelId(model.id)}
+                        className={`px-3 py-1.5 rounded-full text-[10px] font-extrabold whitespace-nowrap transition-all duration-75 active:scale-95 border cursor-pointer shrink-0 ${
+                          isActive 
+                            ? 'bg-blue-600 text-white border-blue-500 shadow-md shadow-blue-500/10 scale-103' 
+                            : 'bg-neutral-100 hover:bg-neutral-200/70 text-indigo-950 border-neutral-200/50'
+                        }`}
+                        title={model.desc}
+                      >
+                        {model.name}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2191,7 +3347,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                       <div className="space-y-4">
                         <div className="prose prose-neutral max-w-none prose-p:text-xs md:prose-p:text-sm prose-p:font-bold prose-p:text-neutral-900 prose-p:leading-relaxed">
                           <ReactMarkdown 
-                            rehypePlugins={[rehypeRaw, rehypeKatex]}
+                            rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
                             remarkPlugins={[remarkMath]}
                             components={safeMarkdownComponents}
                           >
@@ -2216,9 +3372,9 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                               </span>
                               <div className="flex-1">
                                 <ReactMarkdown
-                                  rehypePlugins={[rehypeRaw, rehypeKatex]}
+                                  rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
                                   remarkPlugins={[remarkMath]}
-                                  components={safeMarkdownComponents}
+                                  components={inlineMarkdownComponents}
                                 >
                                   {cleanOptionText(opt)}
                                 </ReactMarkdown>
@@ -2290,11 +3446,11 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                             </div>
                           )}
                           <ReactMarkdown 
-                            rehypePlugins={[rehypeRaw, rehypeKatex]}
+                            rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
                             remarkPlugins={[remarkMath]}
                             components={safeMarkdownComponents}
                           >
-                            {msg.text}
+                            {msg.role === 'model' ? formatExamText(msg.text, true) : msg.text}
                           </ReactMarkdown>
                         </div>
                         
@@ -2338,6 +3494,16 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                                 <span className="text-[10px] font-black uppercase tracking-widest hidden sm:inline">Soru Yap</span>
                               </button>
                             </>
+                          )}
+                          {msg.isVirtual && (
+                            <button
+                              onClick={() => handleSendMessage("Lütfen sorunun seçeneklerini tek tek inceleyerek sade ve akılda kalıcı öğretici bir çözüm üret.")}
+                              className={`p-1.5 px-3 bg-blue-500 text-white rounded-lg shadow-md hover:bg-blue-600 active:scale-95 transition-all flex items-center space-x-2`}
+                              title="Soruyu Çöz"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              <span className="text-[10px] font-black uppercase tracking-widest">Çözümü Üret</span>
+                            </button>
                           )}
                         </div>
                       </div>
@@ -2566,16 +3732,171 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                   </div>
                 </div>
               </div>
-              <p className="mt-3 text-[10px] text-neutral-400 text-center font-bold uppercase tracking-widest">
+            </div>
+            
+            <p className="mt-3 text-[10px] text-neutral-400 text-center font-bold uppercase tracking-widest">
                 SIRÇA AI hata yapabilir. Lütfen bilgileri kontrol et.
               </p>
-            </div>
-          </motion.div>
-        )}
       </SircaChatWrapper>
     </div>
   )}
 </AnimatePresence>
+
+      {/* --- FLOATING PREMIUM PODCAST PLAYER (SırçaLM style) --- */}
+      {activePodcast && (
+        <div className="fixed bottom-0 left-0 right-0 z-[150] bg-neutral-900 border-t border-neutral-800 p-4 shadow-[0_-10px_30px_rgba(0,0,0,0.5)] flex flex-col md:flex-row md:items-center justify-between gap-4 select-none animate-in slide-in-from-bottom duration-300">
+          {/* Active Title and Speaker details */}
+          <div className="flex items-center gap-3">
+            <div className="relative">
+              <div className={`w-12 h-12 rounded-2xl ${isPodcastPlaying ? 'bg-purple-600 animate-pulse' : 'bg-neutral-800'} flex items-center justify-center text-white shrink-0 shadow-lg border border-neutral-700`}>
+                <Volume2 className={isPodcastPlaying ? "animate-bounce text-purple-200" : "text-neutral-400"} size={20} />
+              </div>
+              {isPodcastPlaying && (
+                <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-purple-500"></span>
+                </span>
+              )}
+            </div>
+            <div className="text-left">
+              <h4 className="font-bold text-xs text-neutral-100 flex items-center gap-2">
+                <span>🎧 {activePodcastType === 'chapter' ? 'Toplu Bölüm Soru Analiz Podcasti' : 'Tekli Soru Analiz Podcasti'}</span>
+                {isPodcastFetchingAiVoice && (
+                  <span className="text-[9px] text-purple-400 font-bold animate-pulse">| Yapay Zeka Seslendiriyor (SırçaLM)...</span>
+                )}
+              </h4>
+              <p className="text-[10px] text-neutral-400 font-medium truncate max-w-[280px] md:max-w-[400px]">
+                {activePodcast.title || (activePodcastType === 'chapter' ? `Bölüm ${activeTab + 1} Podcasti` : 'Soru Podcasti')}
+              </p>
+            </div>
+          </div>
+
+          {/* Subtitles & Transcripts ticker block */}
+          {podcastTurnIndex >= 0 && activePodcast.dialogue[podcastTurnIndex] && (
+            <div className="flex-1 max-w-xl bg-neutral-950/60 p-2.5 rounded-2xl border border-neutral-800/80 text-left flex items-start gap-2.5 shadow-inner">
+              <div className="flex flex-col shrink-0">
+                <span className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded ${activePodcast.dialogue[podcastTurnIndex].speakerId === 'A' ? 'bg-indigo-950 text-indigo-300' : 'bg-orange-950 text-orange-300'}`}>
+                  {activePodcast.dialogue[podcastTurnIndex].speakerName}
+                </span>
+              </div>
+              <p className="text-[11px] text-neutral-200 leading-relaxed line-clamp-2 italic font-medium">
+                "{activePodcast.dialogue[podcastTurnIndex].text}"
+              </p>
+            </div>
+          )}
+
+          {/* Sound wave & Progress bar */}
+          <div className="flex items-center justify-between md:justify-end gap-3 w-full md:w-auto">
+            {/* Speed selection */}
+            <button 
+              onClick={() => {
+                const speeds = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+                const nextIdx = (speeds.indexOf(podcastPlaybackSpeed) + 1) % speeds.length;
+                const newSpeed = speeds[nextIdx];
+                setPodcastPlaybackSpeed(newSpeed);
+                
+                // Set the playbackRate dynamically on the HTMLAudioElement
+                if (podcastAudioRef.current) {
+                  try {
+                    podcastAudioRef.current.playbackRate = newSpeed;
+                  } catch (e) {
+                    console.error("Failed to dynamically set playback speed on audio:", e);
+                  }
+                }
+                
+                // Only recreate browser TTS speech synthesis if using system voices
+                if (podcastVoiceMode === 'system' && isPodcastPlaying && activePodcast) {
+                  playPodcastTurn(podcastTurnIndex >= 0 ? podcastTurnIndex : 0, activePodcast);
+                }
+              }}
+              className="text-[9px] font-mono font-black border border-neutral-800 bg-neutral-950 hover:bg-neutral-800 text-neutral-400 hover:text-white px-2.5 py-1.5 rounded-lg transition-all shadow-sm active:scale-90"
+              title="Yürütme Hızı"
+            >
+              {podcastPlaybackSpeed}x
+            </button>
+
+            {/* Voice mode selection */}
+            <button 
+              onClick={() => {
+                const nextMode = podcastVoiceMode === 'ai' ? 'system' : 'ai';
+                setPodcastVoiceMode(nextMode);
+                if (isPodcastPlaying && activePodcast) {
+                  stopPodcastAudio();
+                  setTimeout(() => {
+                    isPodcastPlayingRef.current = true;
+                    setIsPodcastPlaying(true);
+                    playPodcastTurn(podcastTurnIndex >= 0 ? podcastTurnIndex : 0, activePodcast);
+                  }, 200);
+                }
+              }}
+              className={`text-[9px] font-black border px-2.5 py-1.5 rounded-lg transition-all shadow-sm active:scale-90 ${podcastVoiceMode === 'ai' ? 'bg-purple-950/40 border-purple-800 text-purple-400' : 'bg-neutral-950 border-neutral-800 text-neutral-400'}`}
+              title="Seslendirme Motoru (Yapay Zeka / Cihaz Sesi)"
+            >
+              {podcastVoiceMode === 'ai' ? '✨ AI Ses' : 'Cihaz Sesleri'}
+            </button>
+
+            {/* Turn tracker */}
+            <span className="text-[10px] font-mono text-neutral-500 shrink-0">
+              {podcastTurnIndex + 1}/{activePodcast.dialogue.length}
+            </span>
+
+            {/* Center Buttons */}
+            <div className="flex items-center gap-1.5">
+              <button 
+                onClick={() => {
+                  const prevIdx = podcastTurnIndex - 1;
+                  if (prevIdx >= 0) playPodcastTurn(prevIdx, activePodcast);
+                }}
+                disabled={podcastTurnIndex <= 0}
+                className="w-8 h-8 rounded-full bg-neutral-800 border border-neutral-700 text-neutral-400 hover:text-white flex items-center justify-center disabled:opacity-35 transition-all"
+              >
+                <ChevronLeft size={16} />
+              </button>
+
+              <button 
+                onClick={() => {
+                  if (isPodcastPlaying) {
+                    stopPodcastAudio();
+                  } else {
+                    isPodcastPlayingRef.current = true;
+                    setIsPodcastPlaying(true);
+                    playPodcastTurn(podcastTurnIndex >= 0 ? podcastTurnIndex : 0, activePodcast);
+                  }
+                }}
+                className="w-10 h-10 rounded-full bg-purple-600 text-white flex items-center justify-center hover:bg-purple-500 shadow-md shadow-purple-600/20 transition-all scale-105"
+              >
+                {isPodcastPlaying ? <Pause size={18} className="fill-white" /> : <Play size={18} className="fill-white translate-x-0.5" />}
+              </button>
+
+              <button 
+                onClick={() => {
+                  const nextIdx = podcastTurnIndex + 1;
+                  if (nextIdx < activePodcast.dialogue.length) playPodcastTurn(nextIdx, activePodcast);
+                }}
+                disabled={podcastTurnIndex >= activePodcast.dialogue.length - 1}
+                className="w-8 h-8 rounded-full bg-neutral-800 border border-neutral-700 text-neutral-400 hover:text-white flex items-center justify-center disabled:opacity-35 transition-all"
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+
+            {/* Close button */}
+            <button 
+              onClick={() => { stopPodcastAudio(); setActivePodcast(null); setActivePodcastId(null); setActivePodcastType(null); }}
+              className="w-8 h-8 rounded-full bg-neutral-800 hover:bg-red-950 border border-neutral-700 hover:border-red-900 text-neutral-400 hover:text-red-400 flex items-center justify-center transition-all"
+              title="Kapat"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <KpssMapGame 
+        isOpen={showKpssAtlas} 
+        onClose={() => setShowKpssAtlas(false)} 
+        userProfile={userProfile} 
+      />
 
       <style>{`
         .no-scrollbar::-webkit-scrollbar { display: none; }

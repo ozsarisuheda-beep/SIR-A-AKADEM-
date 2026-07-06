@@ -1,20 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { db, handleFirestoreError, OperationType, isQuotaExceeded, updateContentVersion, auth } from '../firebase';
-import { collection, writeBatch, doc, getDocs, query, where, getDoc } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType, isQuotaExceeded, updateContentVersion, auth, fetchExistingCourseQuestions } from '../firebase';
+import { collection, writeBatch, doc, getDocs, query, where, getDoc, deleteDoc, setDoc } from 'firebase/firestore';
 import { formatExamText, cleanOptionText } from '../lib/textUtils';
 import { Course, Lesson, Test } from '../types';
-import { Upload, CheckCircle, AlertCircle, Loader2, HelpCircle, FileText, FileUp, FileCode, Sparkles, X, Pencil, FileDown, BrainCircuit, Bot, ChevronDown, Plus, Eye, Trash2, Youtube, Layers, BookOpen, Target, FastForward } from 'lucide-react';
+import { Upload, CheckCircle, AlertCircle, Loader2, HelpCircle, FileText, FileUp, FileCode, Sparkles, X, Pencil, FileDown, BrainCircuit, Bot, ChevronDown, Plus, Eye, Trash2, Youtube, Layers, BookOpen, Target, FastForward, Printer, Mic, Square } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import { safeMarkdownComponents } from '../lib/markdownUtils';
+import { safeMarkdownComponents, inlineMarkdownComponents } from '../lib/markdownUtils';
 import 'katex/dist/katex.min.css';
 import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
-import { formatQuestionWithAI, extractQuestionsFromImage, generateQuestionsFromContent, generateQuestionsFromImages, extractTextFromImages, getAIStatus, getYoutubeTranscript, generateMaterialsFromContent } from '../services/geminiService';
-import { exportQuestionsToWord, exportQuestionsToPDF } from '../lib/exportUtils';
+import { formatQuestionWithAI, extractQuestionsFromImage, generateQuestionsFromContent, generateQuestionsFromImages, extractTextFromImages, getAIStatus, getYoutubeTranscript, generateMaterialsFromContent, fixOptionWithAI, fixQuestionTextWithAI, transcribeAudioWithGemini, enhanceOrGenerateSVGWithAI } from '../services/geminiService';
+import { exportQuestionsToWord, exportQuestionsToPDF, printQuestions } from '../lib/exportUtils';
 // Version: 1.2.0 - Gemini 3 Only
 import { UPLOADER_MODELS, EXAM_TYPES, QUESTION_STYLES, TRIAL_TYPES } from '../constants';
 
@@ -43,12 +43,14 @@ const EXAMPLE_TEMPLATE = [
 const MemoizedTextArea = React.memo(({ 
   value, 
   onChange, 
+  onPaste,
   disabled, 
   isGeneratingAI,
   editRef
 }: { 
   value: string, 
   onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void, 
+  onPaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void,
   disabled: boolean, 
   isGeneratingAI: boolean,
   editRef: React.RefObject<HTMLTextAreaElement | null>
@@ -62,6 +64,7 @@ const MemoizedTextArea = React.memo(({
       placeholder={isGeneratingAI ? "AI şu an bu metni analiz ediyor, lütfen bekleyin..." : "Kaynak metni buraya yapıştırın veya 'Dosyadan Oku' butonunu kullanın..."}
       value={value}
       onChange={onChange}
+      onPaste={onPaste}
       disabled={disabled}
     />
   );
@@ -96,6 +99,10 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
   const [isAdmin, setIsAdmin] = useState(false);
   const [useAIEnrichment, setUseAIEnrichment] = useState(true);
   const [useVisionAI, setUseVisionAI] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const [previewQuestions, setPreviewQuestions] = useState<any[]>(() => {
     try {
       const saved = localStorage.getItem('sirca_ai_job_preview');
@@ -123,13 +130,95 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
   const [generationProgress, setGenerationProgress] = useState<{ current: number, total: number } | null>(null);
   const [selectedModelId, setSelectedModelId] = useState('gemini-3-flash-preview');
   const [showModelSelector, setShowModelSelector] = useState(false);
-  const [selectedExamType, setSelectedExamType] = useState('Genel');
+  const [selectedExamType, setSelectedExamType] = useState(() => {
+    const courseTitle = selectedCourse?.title?.toUpperCase() || '';
+    if (courseTitle.includes('PAEM')) return 'PAEM';
+    if (courseTitle.includes('MİSYON') || courseTitle.includes('MISYON')) return 'MİSYON-MEMUR';
+    if (courseTitle.includes('KPSS')) return 'KPSS';
+    if (courseTitle.includes('EKYS')) return 'EKYS';
+    return 'Genel';
+  });
   const [showExamSelector, setShowExamSelector] = useState(false);
+  const [selectedForeignLanguage, setSelectedForeignLanguage] = useState('İngilizce');
+  const [showForeignLanguageSelector, setShowForeignLanguageSelector] = useState(false);
+  const FOREIGN_LANGUAGES = ['İngilizce', 'Almanca', 'Fransızca'];
+  
   const [selectedTrialType, setSelectedTrialType] = useState('STANDARD');
   const [showTrialTypeSelector, setShowTrialTypeSelector] = useState(false);
   const [selectedQuestionStyle, setSelectedQuestionStyle] = useState('MIX');
   const [showStyleSelector, setShowStyleSelector] = useState(false);
-  const [aiGenTypes, setAiGenTypes] = useState<('test' | 'flash' | 'mnemonic' | 'story')[]>(['test']);
+  const [fixingOptionId, setFixingOptionId] = useState<string | null>(null);
+
+  const [dbQuestionCount, setDbQuestionCount] = useState<number>(0);
+  const [isLoadingDbCount, setIsLoadingDbCount] = useState<boolean>(false);
+  const [isAligning, setIsAligning] = useState<boolean>(false);
+  const [showAlignmentPanel, setShowAlignmentPanel] = useState<boolean>(false);
+  const [showSplitModal, setShowSplitModal] = useState<boolean>(false);
+  const [loadedDbQuestions, setLoadedDbQuestions] = useState<any[]>([]);
+  const [isLoadingDbList, setIsLoadingDbList] = useState<boolean>(false);
+
+  const handleAIFixOption = async (qIdx: number, oIdx: number, q: any) => {
+    try {
+      setFixingOptionId(`${qIdx}-${oIdx}`);
+      const fixedText = await fixOptionWithAI(q.text || '', q.options || [], oIdx, q.correctAnswer || 0, q.explanation || '', selectedModelId);
+      if (fixedText) {
+        setPreviewQuestions(prev => {
+          const newQuestions = [...prev];
+          const newOptions = [...newQuestions[qIdx].options];
+          newOptions[oIdx] = fixedText;
+          newQuestions[qIdx] = { ...newQuestions[qIdx], options: newOptions };
+          return newQuestions;
+        });
+      }
+    } catch (error: any) {
+      alert(`AI düzeltme hatası: ${error.message}`);
+    } finally {
+      setFixingOptionId(null);
+    }
+  };
+
+  const handleAIFixQuestionText = async (qIdx: number, q: any) => {
+    try {
+      setFixingOptionId(`${qIdx}-text`);
+      const fixedText = await fixQuestionTextWithAI(q.text || '', q.options || [], q.correctAnswer || 0, q.explanation || '', selectedModelId);
+      if (fixedText) {
+        setPreviewQuestions(prev => {
+          const newQuestions = [...prev];
+          newQuestions[qIdx] = { ...newQuestions[qIdx], text: fixedText };
+          return newQuestions;
+        });
+      }
+    } catch (error: any) {
+      alert(`AI düzeltme hatası: ${error.message}`);
+    } finally {
+      setFixingOptionId(null);
+    }
+  };
+
+  const handleAIEnhanceSVG = async (qIdx: number, q: any) => {
+    try {
+      setFixingOptionId(`${qIdx}-svg`);
+      const fixedText = await enhanceOrGenerateSVGWithAI(
+        q.text || '',
+        q.options || [],
+        q.correctAnswer || 0,
+        q.explanation || '',
+        selectedModelId
+      );
+      if (fixedText) {
+        setPreviewQuestions(prev => {
+          const newQuestions = [...prev];
+          newQuestions[qIdx] = { ...newQuestions[qIdx], text: fixedText };
+          return newQuestions;
+        });
+      }
+    } catch (error: any) {
+      alert(`AI Görsel Çizim hatası: ${error.message}`);
+    } finally {
+      setFixingOptionId(null);
+    }
+  };
+  const [aiGenTypes, setAiGenTypes] = useState<('test' | 'flash' | 'mnemonic' | 'story' | 'summary')[]>(['test']);
   const [selectedEnglishLevel, setSelectedEnglishLevel] = useState('B1');
   const [showEnglishLevelSelector, setShowEnglishLevelSelector] = useState(false);
   const [storySource, setStorySource] = useState<'content' | 'topic' | 'vocabulary'>('content');
@@ -182,12 +271,21 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     checkPermissions();
   }, []);
 
-  const handleYoutubeFetch = async () => {
-    if (!youtubeUrl.trim()) return;
+  const isYoutubeUrl = (text: string): boolean => {
+    const url = text.trim();
+    const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=|shorts\/)([^#&?]*).*/;
+    if (regExp.test(url)) return true;
+    if (url.includes('youtube.com') || url.includes('youtu.be')) return true;
+    return false;
+  };
+
+  const triggerYoutubeFetch = async (url: string) => {
+    if (!url || !url.trim()) return;
+    const cleanUrl = url.trim();
     setIsFetchingYoutube(true);
     setStatus({ type: 'info', message: 'YouTube altyazıları çekiliyor...' });
     try {
-      const transcript = await getYoutubeTranscript(youtubeUrl);
+      const transcript = await getYoutubeTranscript(cleanUrl);
       if (transcript) {
         setJsonInput(transcript);
         setStatus({ type: 'success', message: 'Altyazı başarıyla alındı. Şimdi "ÜRETİMİ BAŞLAT" butonuna basabilirsiniz.' });
@@ -214,6 +312,100 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     }
   };
 
+  const handleYoutubeFetch = async () => {
+    if (!youtubeUrl.trim()) return;
+    await triggerYoutubeFetch(youtubeUrl);
+  };
+
+  const handleYoutubePaste = async (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pastedText = e.clipboardData.getData('text');
+    if (pastedText && isYoutubeUrl(pastedText)) {
+      setYoutubeUrl(pastedText);
+      // Wait briefly for state update or pass directly
+      setTimeout(() => {
+        triggerYoutubeFetch(pastedText);
+      }, 50);
+    }
+  };
+
+  const handleMainTextAreaPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedText = e.clipboardData.getData('text');
+    if (pastedText && isYoutubeUrl(pastedText)) {
+      e.preventDefault(); // Don't paste the link directly
+      setYoutubeUrl(pastedText);
+      setTimeout(() => {
+        triggerYoutubeFetch(pastedText);
+      }, 50);
+    }
+  };
+
+  const handleStartRecording = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+      mediaRecorderRef.current = mediaRecorder;
+      audioChunksRef.current = [];
+
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      mediaRecorder.onstop = async () => {
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const reader = new FileReader();
+        reader.readAsDataURL(audioBlob);
+        reader.onloadend = async () => {
+          const base64Data = reader.result as string;
+          const base64Audio = base64Data.split(',')[1];
+          if (!base64Audio) return;
+
+          setIsTranscribing(true);
+          setStatus({ type: 'info', message: "Ses kaydınız Gemini AI ile analiz ediliyor..." });
+          
+          try {
+            const transcript = await transcribeAudioWithGemini(base64Audio, "audio/webm", "Bu ses kaydını tam ve hatasız olarak deşifre et. Noktalama işaretlerine dikkat et.");
+            if (transcript) {
+              setJsonInput(prev => prev ? prev + "\n\n[Sesli Not]\n" + transcript : "[Sesli Not]\n" + transcript);
+              setStatus({ type: 'success', message: "Sesli not başarıyla okundu. Üretime başlayabilirsiniz." });
+            } else {
+              setStatus({ type: 'warning', message: "Ses çözümlenemedi." });
+            }
+          } catch (error: any) {
+            console.error("Transcription error:", error);
+            setStatus({ type: 'error', message: `Ses çeviri hatası: ${error.message}` });
+          } finally {
+            setIsTranscribing(false);
+          }
+        };
+        stream.getTracks().forEach(track => track.stop());
+      };
+
+      mediaRecorder.start();
+      setIsRecording(true);
+      setStatus({ type: 'info', message: "Sesiniz kaydediliyor. Bitirmek için düğmeye tekrar basın." });
+    } catch (err) {
+      console.error("Microphone access error:", err);
+      alert("Mikrofona erişim sağlanamadı. Lütfen tarayıcı izinlerini kontrol edin.");
+    }
+  };
+
+  const handleStopRecording = () => {
+    if (mediaRecorderRef.current && isRecording) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+    }
+  };
+
+  const toggleRecording = () => {
+    if (isRecording) {
+      handleStopRecording();
+    } else {
+      handleStartRecording();
+    }
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
@@ -226,6 +418,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     if (imageFiles.length > 0) {
       setStatus({ type: 'info', message: `${imageFiles.length} adet görsel yükleniyor...` });
       try {
+        const imageBase64s: string[] = [];
         for (const file of imageFiles) {
           // Sequential processing to save memory on tablets
           const processedBase64 = await new Promise<string>((resolve, reject) => {
@@ -282,10 +475,55 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             reader.readAsDataURL(file);
           });
           
-          setSelectedImages(prev => [...prev, processedBase64]);
+          imageBase64s.push(processedBase64);
         }
-        if (docFiles.length === 0) {
-          setStatus({ type: 'success', message: `${imageFiles.length} adet görsel başarıyla eklendi.` });
+
+        if (useVisionAI) {
+          setIsExtracting(true);
+          setStatus({ type: 'info', message: `${imageBase64s.length} adet görsel Yapay Zeka Vision (OCR) ile çözümleniyor...` });
+          try {
+            const extractedText = await extractTextFromImages(
+              imageBase64s, 
+              selectedModelId,
+              "Aşağıdaki görsel veya belgede yer alan TÜM bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları, seçenekleri ve çözümlerini) hiçbir ekleme, uydurma veya değiştirme yapmadan, otomatik yeni sorular oluşturmaya veya formatı değiştirmeye çalışmadan, tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. Belgede/Görselde yer almayan hiçbir bilgiyi veya soruyu kendinden üretme."
+            );
+            if (extractedText && extractedText.trim()) {
+              const textToAppend = extractedText.trim();
+              setJsonInput(prev => {
+                const newVal = prev ? prev + "\n\n" + textToAppend : textToAppend;
+                
+                // Copy to Clipboard
+                navigator.clipboard.writeText(newVal).then(() => {
+                  setStatus({ type: 'success', message: 'Tüm görseller başarıyla çözümlendi, metin alanına aktarıldı ve panoya (clipboard) kopyalandı!' });
+                }).catch(err => {
+                  console.warn("Clipboard copy failed:", err);
+                  setStatus({ type: 'success', message: 'Tüm görseller başarıyla çözümlendi ve metin alanına aktarıldı!' });
+                });
+                
+                // UI feedback: scroll to bottom
+                setTimeout(() => {
+                  if (editRef.current) {
+                    editRef.current.scrollTop = editRef.current.scrollHeight;
+                    editRef.current.focus();
+                  }
+                }, 200);
+                
+                return newVal;
+              });
+            } else {
+              setStatus({ type: 'error', message: 'AI metin döndürmedi. Görsel çok karmaşık veya anlaşılamaz olabilir.' });
+            }
+          } catch (ocrErr: any) {
+            console.error("OCR error in image upload:", ocrErr);
+            setStatus({ type: 'error', message: `Görsel çözümlenirken hata oluştu: ${ocrErr.message || 'Bilinmeyen hata'}` });
+          } finally {
+            setIsExtracting(false);
+          }
+        } else {
+          setSelectedImages(prev => [...prev, ...imageBase64s]);
+          if (docFiles.length === 0) {
+            setStatus({ type: 'success', message: `${imageFiles.length} adet görsel başarıyla eklendi.` });
+          }
         }
       } catch (err: any) {
         console.error("Image load error:", err);
@@ -312,9 +550,11 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
         const pdf = await loadingTask.promise;
         
         if (useVisionAI) {
-          setStatus({ type: 'info', message: 'AI Vision ile sayfalar analiz ediliyor (Matematik soruları için en iyisi)...' });
-          let allVisionQuestions: any[] = [];
+          setStatus({ type: 'info', message: 'Yapay Zeka Vision (OCR) ile sayfalar analiz ediliyor...' });
+          let combinedText = '';
           
+          const ocrPrompt = `Aşağıdaki görsel veya belgede yer alan TÜM bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları, seçenekleri ve çözümlerini) hiçbir ekleme, uydurma veya değiştirme yapmadan, otomatik yeni sorular oluşturmaya veya formatı değiştirmeye çalışmadan, tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. Belgede/Görselde yer almayan hiçbir bilgiyi veya soruyu kendinden üretme.`;
+
           for (let i = 1; i <= pdf.numPages; i++) {
             setStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} hazırlanıyor...` });
             const page = await pdf.getPage(i);
@@ -327,22 +567,27 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             await page.render({ canvasContext: context!, viewport }).promise;
             const base64Image = canvas.toDataURL('image/jpeg', 0.9); // Higher quality
             
-            setStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} AI tarafından analiz ediliyor...` });
-            const pageQuestions = await extractQuestionsFromImage(base64Image, selectedModelId);
-            if (pageQuestions && pageQuestions.length > 0) {
-              allVisionQuestions = [...allVisionQuestions, ...pageQuestions];
+            setStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} Yapay Zeka tarafından çözümleniyor...` });
+            const pageText = await extractTextFromImages([base64Image], selectedModelId, ocrPrompt);
+            if (pageText && pageText.trim()) {
+              combinedText += (combinedText ? "\n\n" : "") + pageText.trim();
             }
-            setStatus({ type: 'info', message: `${i}/${pdf.numPages} sayfa tamamlandı. (${allVisionQuestions.length} soru bulundu)` });
+            setStatus({ type: 'info', message: `${i}/${pdf.numPages} sayfa çözümlendi.` });
           }
           
-          if (allVisionQuestions.length === 0) {
-            setStatus({ type: 'error', message: 'Görsel analiz sonucunda hiç soru tespit edilemedi. Lütfen PDF içeriğinin net olduğundan emin olun veya standart metin okuma modunu deneyin.' });
+          if (!combinedText.trim()) {
+            setStatus({ type: 'error', message: 'Görsel analiz sonucunda hiç metin çözümlenemedi. Lütfen PDF içeriğinin net olduğundan emin olun veya standart metin okuma modunu deneyin.' });
             setIsExtracting(false);
             return;
           }
 
-          setPreviewQuestions(allVisionQuestions);
-          setShowPreview(true);
+          setJsonInput(combinedText);
+          navigator.clipboard.writeText(combinedText).then(() => {
+            setStatus({ type: 'success', message: 'Tüm sayfalar başarıyla çözümlendi, metin alanına aktarıldı ve panoya (clipboard) kopyalandı!' });
+          }).catch(err => {
+            console.warn("Clipboard copy failed:", err);
+            setStatus({ type: 'success', message: 'Tüm sayfalar başarıyla çözümlendi ve toplu soru panosuna aktarıldı!' });
+          });
           setIsExtracting(false);
           return;
         }
@@ -421,7 +666,12 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
       }
 
       setJsonInput(extractedText);
-      setStatus({ type: 'success', message: 'Dosya başarıyla okundu ve metne dönüştürüldü.' });
+      navigator.clipboard.writeText(extractedText).then(() => {
+        setStatus({ type: 'success', message: 'Dosya başarıyla okundu, metne dönüştürüldü ve panoya (clipboard) kopyalandı!' });
+      }).catch(err => {
+        console.warn("Clipboard copy failed:", err);
+        setStatus({ type: 'success', message: 'Dosya başarıyla okundu ve metne dönüştürüldü.' });
+      });
     } catch (error: any) {
       console.error('Dosya okuma hatası:', error);
       setStatus({ type: 'error', message: `Dosya okunurken bir hata oluştu: ${error.message}` });
@@ -441,15 +691,38 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     }
   }, [tests, selectedTestId, initialTestId]);
 
+  React.useEffect(() => {
+    if (selectedCourse?.id && selectedLesson?.id && selectedTestId) {
+      setIsLoadingDbCount(true);
+      const questionsRef = collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions');
+      const q = query(questionsRef, where('testId', '==', selectedTestId));
+      getDocs(q).then((qSnap) => {
+        setDbQuestionCount(qSnap.size);
+      }).catch(err => {
+        console.error("Failed to query DB question count:", err);
+      }).finally(() => {
+        setIsLoadingDbCount(false);
+      });
+    } else {
+      setDbQuestionCount(0);
+    }
+  }, [selectedCourse, selectedLesson, selectedTestId]);
+
     const parseManualQuestions = (input: string) => {
       // 1. Ön Temizlik ve Normalizasyon
       // \u00A0 (non-breaking space) dertlerini temizle, satır sonlarını normalize et
       let text = input.replace(/\r\n/g, '\n').replace(/\u00A0/g, ' ').trim();
       
+      // Clean asterisks (bold/italic markdown) and tag structures from start/end of lines or key phrases to prevent regex matching failures
+      text = text.replace(/\*\*/g, '');
+      text = text.replace(/<\/?(?:b|strong|i|em|u)>/gi, '');
+      
       // Sayfa numaraları, test başlıkları gibi çöp verileri temizle (Sayfa 1, Test 5, vb.)
       // ÖNEMLİ: \s* yerine [^\S\n]* kullanarak sadece aynı satırdaki boşlukları temizle, 
       // aksi takdirde bir sonraki satırdaki soru numaralarını silebilir.
       text = text.replace(/(?:Sayfa|Page|Test|Konu|Ders)[^\S\n]*[:\d\/\s-]*(?:\n|$)/gi, '');
+      // Ayrıca PDF'ten gelen sayfa başlık/altlıklarını (footer/header) da temizle
+      text = text.replace(/POL[İI]S\s+MEVZUAT[Iİ]?\s+SORU\s+BANKASIN(IN)?\s+NÜSHASI(DIR)?\.?(?:\s*HAZIRLAYAN\s*:\s*[ŞS]UHEDA\s+S[Iİ]R[ÇC]A)?/gi, '');
       
       // 2. Global Cevap Anahtarı Çıkarımı
       const globalAnswerKey: { [section: string]: { [key: number]: number } } = { "DEFAULT": {} };
@@ -484,11 +757,12 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
 
       // 3. Soru Başlangıçlarını Daha Hassas Tespit Et
       // Akademik metinlerde soru numaralarından sonra "_" (boşluk doldurma) veya "[" gelebilir.
-      const questionStartRegex = /(?:\n|^|\s{2,})\s*(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)?\s*(?!\d{4,})(\d+)(?:[\.\)\:]+|-(?!\w))\s*(?!(?:BÖLÜM|PART|SECTION|HAFTA|SINAV|DÖNEM|TEST|DENEME|ÜNİTE|İÇ|SINIF|SORULARI|DERS|PRATİK|KONU|SAYFA|PAGE|HAZIRLIK)\b)(?=\s*\S|\n)/g;
-      const questionStarts: { index: number, num: number, length: number }[] = [];
+      // Lookahead (?=\s|\n|$) OCR hatalarında (Örn: "44:Polis") başarısız olabileceği için kaldırıldı.
+      const questionStartRegex = /(?:^|\b|[\s\W]+)(?:(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*(\d+)[\.\)\:]*|(?!\d{4,})(\d+)\s*(?:[\.\)\:]+|-(?!\w)))(?!\s*(?:BÖLÜM|PART|SECTION|HAFTA|SINAV|DÖNEM|TEST|DENEME|ÜNİTE|İÇ|SINIF|SORULARI|DERS|PRATİK|KONU|SAYFA|PAGE|HAZIRLIK)\b)/ig;
+      let questionStarts: { index: number, num: number, length: number, rawMatch: string }[] = [];
       
       while ((match = questionStartRegex.exec(textForQuestions)) !== null) {
-        const numText = match[1];
+        const numText = match[1] || match[2];
         const num = parseInt(numText);
         
         // Yıl olabilecek 4 haneli sayıları (veya 1900-2100 arası) soru numarası olarak kabul etme
@@ -497,28 +771,100 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
         questionStarts.push({
           index: match.index,
           num: num,
-          length: match[0].length
+          length: match[0].length,
+          rawMatch: match[0]
         });
       }
 
       // Sıralama yapıp devam edelim.
       questionStarts.sort((a, b) => a.index - b.index);
 
+      // Aynı soru numarasına sahip birden fazla başlangıç varsa ve bunlardan biri "SORU 3" gibi güçlü bir başlangıçsa,
+      // "3." gibi zayıf başlangıçları (açıklama içindeki maddeler olabilir) temizle.
+      const startsByNum: Record<number, typeof questionStarts> = {};
+      for (const start of questionStarts) {
+        if (!startsByNum[start.num]) startsByNum[start.num] = [];
+        startsByNum[start.num].push(start);
+      }
+      
+      const refinedStarts = [];
+      for (const start of questionStarts) {
+        const others = startsByNum[start.num];
+        const isStrong = /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(start.rawMatch);
+        const hasStrongCounterpart = others.some(s => 
+          /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(s.rawMatch) &&
+          Math.abs(s.index - start.index) < 1500
+        );
+        
+        // Eğer kendisi zayıfsa ama aynı numaranın aynı bölgedeki güçlü bir versiyonu varsa, bu büyük ihtimalle açıklama içindeki bir maddedir.
+        if (!isStrong && hasStrongCounterpart) {
+           continue;
+        }
+        refinedStarts.push(start);
+      }
+      questionStarts = refinedStarts;
+
       // Eğer hiç soru bulunamadıysa yedek regex ile tekrar dene
       if (questionStarts.length === 0) {
-        const backupRegex = /(?:\n|^)\s*(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)?\s*(?!\d{4,})(\d+)\s*[\.\-\)]?\s+(?!(?:BÖLÜM|PART|SECTION|HAFTA|SINAV|DÖNEM|TEST|DENEME|ÜNİTE|İÇ|HAZIRLIK)\b)(?=\s*\S|\n)/g;
+        const backupRegex = /(?:^|\b|[\s\W]+)(?:(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*(\d+)[\.\-\)]*|(?!\d{4,})(\d+)\s*[\.\-\)]?)(?!\s*(?:BÖLÜM|PART|SECTION|HAFTA|SINAV|DÖNEM|TEST|DENEME|ÜNİTE|İÇ|HAZIRLIK)\b)/ig;
         while ((match = backupRegex.exec(textForQuestions)) !== null) {
-          const numText = match[1];
+          const numText = match[1] || match[2];
           const num = parseInt(numText);
           if (numText.length === 4 && num >= 1900 && num <= 2100) continue;
 
           questionStarts.push({
             index: match.index,
             num: num,
-            length: match[0].length
+            length: match[0].length,
+            rawMatch: match[0]
           });
         }
         questionStarts.sort((a, b) => a.index - b.index);
+      }
+
+      // Zayıf eşleşmelerde (Örn: satır içindeki 3) ibaresi) sayının öncesinde yeni satır yoksa sahtedir.
+      const newlineFilteredStarts = [];
+      for (const start of questionStarts) {
+        const isStrongStart = /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(start.rawMatch);
+        const hasNewlineBefore = start.index === 0 || start.rawMatch.includes('\n');
+        if (!isStrongStart && !hasNewlineBefore) {
+            continue;
+        }
+        newlineFilteredStarts.push(start);
+      }
+      questionStarts = newlineFilteredStarts;
+
+      // 3.5. Yanlış tespit edilen "sahte soru" başlangıçlarını temizle 
+      // (Örn: uzun bir çözüm içindeki 1. 2. 3. diye giden maddeler)
+      let hasChanges = true;
+      while (hasChanges) {
+        hasChanges = false;
+        const nextIter = [];
+        for (let i = 0; i < questionStarts.length; i++) {
+          const start = questionStarts[i];
+          
+          const isStrongStart = /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(start.rawMatch);
+          
+          const nextStart = questionStarts[i + 1];
+          const end = nextStart ? nextStart.index : textForQuestions.length;
+          const blockContent = textForQuestions.substring(start.index + start.length, end);
+          
+          // Şık tespiti (sadece büyük harf A, B, C veya en az A ve B) 
+          // Böylece "a) b)" gibi küçük harf maddeler sahte soru başlangıçlarını tetiklemez.
+          const hasA = /(?:^|\n|\s{2,})A\s*[\)\.\-]/.test(blockContent);
+          const hasB = /(?:^|\n|\s{2,})B\s*[\)\.\-]/.test(blockContent);
+          const hasC = /(?:^|\n|\s{2,})C\s*[\)\.\-]/.test(blockContent);
+          const hasOptions = hasA && hasB && hasC;
+          const hasExplanationMarker = /(?:^|\n|\s{2,})(?:Çözüm|Açıklama|AÇIKLAMALI ÇÖZÜM|CEVAP\s*:|DOĞRU CEVAP)/i.test(blockContent);
+          
+          // Şık yok (A, B, C), kelime belirteci (SORU) yok, ve açıklama markörü yoksa -> sahtedir.
+          if (!isStrongStart && !hasOptions && !hasExplanationMarker) {
+             hasChanges = true;
+             continue; 
+          }
+          nextIter.push(start);
+        }
+        questionStarts = nextIter;
       }
 
       const questions: any[] = [];
@@ -550,23 +896,41 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
           // Prefix'i yakala ama index'i ona göre kaydır (Nokta yutma hatasını önler)
           const regex = new RegExp(`(^|\\n|\\s+|[\\.\\*])\\s*([*?])?\\s*(${char})(?:\\s*[-.:\\)\\]]+\\s*)`, 'gi');
           
-          let bestMatch = null;
+          let bestMatch: any = null;
           let oMatch;
           while ((oMatch = regex.exec(blockContent)) !== null) {
             const prefix = oMatch[1] || "";
             const matchIndex = oMatch.index + prefix.length;
             const precedingText = blockContent.substring(Math.max(0, matchIndex - 15), matchIndex).toUpperCase();
             const isHeader = /(?:^|\n|\s)(?:PART|SECTION|BÖLÜM|UNIT|ÜNİTE)\s*$/i.test(precedingText);
+            const isInsideEk = /\b(?:EK|M(?:ADDE|adde))\s*[-:/]?\s*$/i.test(precedingText);
             
-            if (isHeader) continue;
+            if (isHeader || isInsideEk) continue;
 
             if (matchIndex < currentSearchEnd) {
-              bestMatch = {
-                index: matchIndex,
-                letter: oMatch[3].toUpperCase(),
-                length: oMatch[0].length - prefix.length,
-                isMarkedCorrect: !!oMatch[2] || oMatch[0].includes('*')
-              };
+              const isNewline = matchIndex === 0 || prefix.includes('\n');
+              
+              if (!bestMatch) {
+                bestMatch = {
+                  index: matchIndex,
+                  letter: oMatch[3].toUpperCase(),
+                  length: oMatch[0].length - prefix.length,
+                  isMarkedCorrect: !!oMatch[2] || oMatch[0].includes('*'),
+                  isNewline
+                };
+              } else {
+                if (!isNewline && bestMatch.isNewline) {
+                    // Güçlü bir 'yeni satırbaşı' eşleşmesi varken, satır içindeki sahte bir eşleşmeyi bunu ezmesi için atla.
+                } else {
+                  bestMatch = {
+                    index: matchIndex,
+                    letter: oMatch[3].toUpperCase(),
+                    length: oMatch[0].length - prefix.length,
+                    isMarkedCorrect: !!oMatch[2] || oMatch[0].includes('*'),
+                    isNewline
+                  };
+                }
+              }
             }
           }
           
@@ -658,7 +1022,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             if (j === optionMatches.length - 1) {
               const expMatch = optionText.match(explanationMarkerRegex);
               if (expMatch && expMatch.index !== undefined) {
-                foundExplanation = optionText.substring(expMatch.index + expMatch[0].length).trim();
+                foundExplanation = optionText.substring(expMatch.index).trim();
                 optionText = optionText.substring(0, expMatch.index).trim();
               }
               
@@ -695,7 +1059,9 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                 let headerLines = [];
                 let foundHeader = false;
 
-                const headerKeywords = /^(?:[\s\*_\-=]*)(?:PART(?![a-z])|BÖLÜM(?![a-zçğıöşü])|SECTION(?![a-z])|READ(?![a-z])|AŞAĞIDAKİ(?![a-zçğıöşü])|OKUMA(?![a-zçğıöşü])|PARÇAYI(?![a-zçğıöşü])|Metne(?![a-zçğıöşü])\s+göre|DIRECTIONS(?![a-z])|INSTRUCTIONS(?![a-z])|TEXT(?![a-z])|PARAGRAPH(?![a-z])|PARÇAYA(?![a-zçğıöşü])\s+GÖRE|(?:SORU|Soru|Question|Questions|QUESTIONS|S\.|PAEM|POLİS|DÖNEM|CEZA|Yukarıda\s+verilenlerden|SINAV|CEVAP)(?:\s*\d+)?[\s\.\:\-\)]+\s*(?=[A-ZÇĞİÖŞÜ“"])|CLOZE(?![a-z])|RESTATEMENT(?![a-z])|DIALOGUE(?![a-z])|TRANSLATION(?![a-z])|ÇEVİRİ(?![a-zçğıöşü])|DİYALOG(?![a-zçğıöşü])|TAMAMLAMA(?![a-zçğıöşü])|ANLAMCA(?![a-zçğıöşü])|BOZAN(?![a-zçğıöşü])|İLGİSİZ(?![a-zçğıöşü])|AKŞI(?![a-zçğıöşü])|PARAGRAF(?![a-zçğıöşü])|METİN(?![a-zçğıöşü])|PARÇA(?![a-zçğıöşü])|PASSAGE(?![a-z])|INCIDENT|REPORT|OLAY|“|"|AYM(?![a-zçğıöşü])|AİHM(?![a-zçğıöşü])|HAFTA(?![a-zçğıöşü])|PRATİK(?![a-zçğıöşü])|___|AKADEMİ(?![a-zçğıöşü])|[\d\.]+\s*HAFTA|[IVX]{1,5}[\s\.\)-]+\s*(?![IVX\s,.\-veyaile]+$)[A-ZÇĞİÖŞÜa-zçğıöşü\d]{2,}|Yukarıda\s+verilenlerden|\d{4}-\d{4})/i;
+                // Sadece gerçek "okuma parçası" veya "bölüm başlığı" belirteçlerini yakala.
+                // "POLİS", "AYM", "“" gibi çok sık kullanılan kelimeleri çıkardık ki açıklamaları veya şıkları kesmesin.
+                const headerKeywords = /^(?:[\s\*_\-=]*)(?:PART\s+[A-Z0-9]+|BÖLÜM\s+[IVX0-9]+|SECTION\s+[A-Z0-9]+|READ\s+THE|AŞAĞIDAKİ\s+(?:PARÇAYI|METNİ|SORULARI)|Metne\s+göre\s+cevaplayınız|DIRECTIONS|INSTRUCTIONS|TEXT\s+[IVX0-9]+|PARAGRAPH\s+[0-9]+|PARÇAYA\s+GÖRE|(?:SORU|Soru|Question|Questions|QUESTIONS)(?:\s*\d+)?\s*[\s\.\:\-\)]+\s*(?=[A-ZÇĞİÖŞÜ“"])|CLOZE\s+TEST|RESTATEMENT|DIALOGUE\s+TAMAMLAMA|TRANSLATION\s+EXERCISE|ÇEVİRİ\s+SORULARI|DİYALOG\s+TAMAMLAMA|CÜMLE\s+TAMAMLAMA|ANLAMCA\s+EN\s+YAKIN|AKIŞI\s+BOZAN|AKIŞINI\s+BOZAN|PARAGRAF\s+TAMAMLAMA|METİN\s+TAMAMLAMA|PASSAGE\s+\d+|Yukarıda\s+verilenlerden)/i;
 
                 for (const line of lines) {
                   const trimmed = line.trim();
@@ -727,7 +1093,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                 } else {
                   // Üst satırdaki Section headerları ve Okuma Parçası başlıklarını inline yakalamak için güncellenmiş Regex.
                   // Özellikle "2-B İÇ GÜVENLİK..." gibi kalıpları ve "1. B" dışında kalan "2-A", "3-C" gibi Test başlıklarını kapsar.
-                  const inlineHeaderRegex = /(\s+(?:\d{1,3}-[A-Z]\s+[A-ZÇĞİÖŞÜ]|PART|BÖLÜM|SECTION|READ|AŞAĞIDAKİ|OKUMA|PARÇAYI|Metne\s+göre|DIRECTIONS|INSTRUCTIONS|TEXT|PARAGRAPH|PARÇAYA\s+GÖRE|SORU|Soru|Question|Questions|S\.|PAEM|POLİS|DÖNEM|CEZA|Yukarıda\s+verilenlerden|CLOZE|RESTATEMENT|DIALOGUE|TRANSLATION|ÇEVİRİ|DİYALOG|TAMAMLAMA|ANLAMCA|BOZAN|İLGİSİZ|AKŞI|PARAGRAF|METİN|PARÇA|PASSAGE|INCIDENT|REPORT|OLAY|AYM|AİHM|HAFTA|PRATİK|AKADEMİ|SINAV|CEVAP)(?:\s*\d+)?[\s\.\:\-\)]+\s*(?=[A-ZÇĞİÖŞÜ“"\d])|“|").*/s;
+                  const inlineHeaderRegex = /(\s+(?:\d{1,3}-[A-Z]\s+[A-ZÇĞİÖŞÜ]|PART\s+[A-Z0-9]+|BÖLÜM\s+[IVX0-9]+|SECTION\s+[A-Z0-9]+|READ\s+THE|AŞAĞIDAKİ\s+(?:PARÇAYI|METNİ|SORULARI)|Metne\s+göre\s+cevaplayınız|DIRECTIONS|INSTRUCTIONS|TEXT\s+[IVX0-9]+|PARAGRAPH\s+[0-9]+|PARÇAYA\s+GÖRE|(?:SORU|Soru|Question|Questions)(?:\s*\d+)?[\s\.\:\-\)]+\s*(?=[A-ZÇĞİÖŞÜ“"\d])|CLOZE\s+TEST|RESTATEMENT|DİYALOG\s+TAMAMLAMA|CÜMLE\s+TAMAMLAMA|ANLAMCA\s+EN\s+YAKIN|AKIŞI\s+BOZAN|AKIŞINI\s+BOZAN|PARAGRAF\s+TAMAMLAMA|PASSAGE\s+\d+|Yukarıda\s+verilenlerden)).*/is;
                   const inlineMatch = optionText.match(inlineHeaderRegex);
                   if (inlineMatch && inlineMatch.index !== undefined && inlineMatch.index > 5) {
                     const cutText = optionText.substring(inlineMatch.index).trim();
@@ -783,7 +1149,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
           // Soru metninden açıklamayı ve cevabı ayır
           const expMatch = questionText.match(explanationMarkerRegex);
           if (expMatch && expMatch.index !== undefined) {
-            foundExplanation = questionText.substring(expMatch.index + expMatch[0].length).trim();
+            foundExplanation = questionText.substring(expMatch.index).trim();
             questionText = questionText.substring(0, expMatch.index).trim();
           }
         }
@@ -829,7 +1195,8 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
         
         // Açıklama içindeki başlıkları ayır (Örn: Açıklama bittikten sonra gelen "Cloze Test" başlığı)
         if (explanation) {
-          const headerKeywords = /(?:\n|^)(?:[\s\*_\-=]*)(?:PART|BÖLÜM|SECTION|READ|AŞAĞIDAKİ|OKUMA|PARÇAYI|Metne göre|DIRECTIONS|INSTRUCTIONS|TEXT|PARAGRAPH|PARÇAYA GÖRE|SORU(?![a-zA-ZÇĞİÖŞÜa-zçğıöşü\d])|Soru(?![a-zA-ZÇĞİÖŞÜa-zçğıöşü\d])|Question(?![a-zA-ZÇĞİÖŞÜa-zçğıöşü\d])|Questions|INCIDENT|REPORT|OLAY|CLOZE|RESTATEMENT|DIALOGUE|TRANSLATION|ÇEVİRİ|DİYALOG|TAMAMLAMA|ANLAMCA|BOZAN|İLGİSİZ|AKŞI|PARAGRAF|METİN|PARÇA|PASSAGE|“|"|AYM|PAEM|AİHM|DÖNEM|HAFTA|PRATİK|POLİS|AKADEMİ|[IVX]{1,5}[\s\.\)-]*\s*[A-ZÇĞİÖŞÜa-zçğıöşü\d]{2,})/i;
+          // BÖLÜM, TEST, DENEME, GENEL YETENEK, GENEL KÜLTÜR gibi net belirteçler
+          const headerKeywords = /(?:\n|^)(?:[\s\*_\-=]*)(?:GENEL YETENEK|GENEL KÜLTÜR|SAYISAL|SÖZEL|PART|BÖLÜM|SECTION|READ|AŞAĞIDAKİ PARÇAYI|Metne göre|DIRECTIONS|INSTRUCTIONS|TEXT|PARAGRAPH|PARÇAYA GÖRE|CLOZE|RESTATEMENT|DIALOGUE|TRANSLATION|ÇEVİRİ|DİYALOG|TAMAMLAMA|ANLAMCA|BOZAN|İLGİSİZ|AKIŞI|PARAGRAF|METİN|PASSAGE)(?:\s+\d+|\s*:|\s+-)/i;
           const headerMatch = explanation.match(headerKeywords);
           if (headerMatch && headerMatch.index !== undefined && headerMatch.index > 10) {
             const potentialHeader = explanation.substring(headerMatch.index).trim();
@@ -879,7 +1246,11 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
       
       setStatus({ type: 'info', message: `AI ${selectedImages.length} görseli analiz ediyor... (Zaman aşımı: 60sn)` });
 
-      const extractedText = await extractTextFromImages(selectedImages, selectedModelId);
+      const extractedText = await extractTextFromImages(
+        selectedImages, 
+        selectedModelId,
+        "Aşağıdaki görsel veya belgede yer alan TÜM bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları, seçenekleri ve çözümlerini) hiçbir ekleme, uydurma veya değiştirme yapmadan, otomatik yeni sorular oluşturmaya veya formatı değiştirmeye çalışmadan, tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. Belgede/Görselde yer almayan hiçbir bilgiyi veya soruyu kendinden üretme."
+      );
       
       if (extractedText && extractedText.trim()) {
         const textToAppend = extractedText.trim();
@@ -911,11 +1282,12 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     }
   };
 
-  const handleAIGeneration = async (isResume: boolean = false) => {
-    const needsSource = aiGenTypes.some(t => t !== 'story') || (aiGenTypes.includes('story') && storySource === 'content');
+  const handleAIGeneration = async (isResume: boolean = false, customResumeData?: any) => {
+    const resumeScope = customResumeData || aiResumeData;
+    const isSourceRequired = aiGenTypes.includes('flash') || aiGenTypes.includes('mnemonic') || (aiGenTypes.includes('story') && storySource === 'content');
     
-    if (needsSource && !jsonInput.trim() && selectedImages.length === 0 && (!isResume || !aiResumeData)) {
-      setStatus({ type: 'error', message: 'Lütfen önce bir kaynak metin girin veya görsel yükleyin.' });
+    if (isSourceRequired && !jsonInput.trim() && selectedImages.length === 0 && (!isResume || !resumeScope)) {
+      setStatus({ type: 'error', message: 'Lütfen önce bu işlem için bir kaynak metin girin veya görsel yükleyin.' });
       return;
     }
 
@@ -923,10 +1295,10 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     let allGeneratedItems: any[] = [];
     
     // Resume checks
-    const targetQCount = isResume && aiResumeData ? aiResumeData.targetCount : aiQuestionCount;
-    const initialTestsSoFar = isResume && aiResumeData ? aiResumeData.testsAlreadySaved : 0;
+    const targetQCount = isResume && resumeScope ? resumeScope.targetCount : aiQuestionCount;
+    const initialTestsSoFar = isResume && resumeScope ? resumeScope.testsAlreadySaved : 0;
     
-    if (isResume && aiResumeData) {
+    if (isResume && resumeScope) {
         setStatus({ type: 'info', message: 'Üretim kaldığı yerden devam ediyor...' });
     } else {
         setAiResumeData(null); // reset if starting fresh
@@ -937,13 +1309,22 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
       if (!isResume) setPreviewQuestions([]);
       setGenerationProgress({ current: 0, total: aiGenTypes.length * targetQCount });
 
+      let existingQuestions: any[] = [];
+      if (selectedCourse?.id) {
+        try {
+          existingQuestions = await fetchExistingCourseQuestions(selectedCourse.id);
+        } catch (exErr) {
+          console.warn("fetchExistingCourseQuestions failed:", exErr);
+        }
+      }
+
       for (const type of aiGenTypes) {
         if (type !== 'test') {
           // If resuming and we already did this type, we could theoretically skip, but let's assume resume is mostly for 'test' since it takes longest.
           // For now, if resume is active, we will ONLY resume the 'test' loop if we failed there.
-          if (isResume && aiResumeData) continue; 
+          if (isResume && resumeScope) continue; 
 
-          const typeLabel = type === 'flash' ? 'Flashcard' : (type === 'story' ? 'Hikaye' : 'Mnemonic');
+          const typeLabel = type === 'flash' ? 'Flashcard' : (type === 'story' ? 'Hikaye' : (type === 'summary' ? 'Konu Özeti' : 'Mnemonic'));
           setStatus({ type: 'info', message: `${typeLabel} üretiliyor...` });
           
           let textContent = jsonInput.trim();
@@ -954,7 +1335,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
           const materials = await generateMaterialsFromContent(
             textContent,
             targetQCount,
-            type === 'flash' ? 'flashcard' : (type === 'story' ? 'story' : 'mnemonic'),
+            type === 'flash' ? 'flashcard' : (type === 'story' ? 'story' : (type === 'summary' ? 'summary' : 'mnemonic')),
             selectedModelId,
             { 
                courseTitle: selectedCourse?.title, 
@@ -967,12 +1348,25 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             selectedImages
           );
           if (materials && materials.length > 0) {
-              const formattedMaterials = materials.map(m => ({ ...m, _genType: type }));
+              const formattedMaterials = materials.map((m, mIdx) => {
+                if (type === 'summary') {
+                  return {
+                    text: m.title ? `### ${m.title}\n\n${m.content}` : m.content,
+                    explanation: m.tip || "",
+                    isSummary: true,
+                    options: [],
+                    correctAnswer: -1,
+                    _genType: 'summary',
+                    order: mIdx
+                  };
+                }
+                return { ...m, _genType: type };
+              });
               allGeneratedItems = [...allGeneratedItems, ...formattedMaterials];
               setPreviewQuestions(prev => [...prev, ...formattedMaterials]);
           }
         } else if (selectedImages.length > 0) {
-          if (isResume && aiResumeData) continue; // Skip image tests on resume for simplicity (quota issues usually happen on long texts)
+          if (isResume && resumeScope) continue; // Skip image tests on resume for simplicity (quota issues usually happen on long texts)
           
           setStatus({ type: 'info', message: `AI ${selectedImages.length} adet görseli analiz ediyor ve ${targetQCount} adet soru hazırlıyor...` });
           const IMG_BATCH_SIZE = 4;
@@ -985,7 +1379,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
              setStatus({ type: 'info', message: `Görsel Paketi ${i + 1}/${imgBatches.length} işleniyor...` });
              const batchQuestions = await generateQuestionsFromImages(
                 imgBatches[i], questionsPerBatch, selectedModelId, selectedExamType,
-                { courseTitle: selectedCourse?.title, lessonTitle: selectedLesson?.title, questionStyle: (() => { const s = QUESTION_STYLES.find(st => st.id === selectedQuestionStyle); return s ? `${s.name} (${s.desc})` : undefined; })(), trialType: selectedTrialType }
+                { courseTitle: selectedCourse?.title, lessonTitle: selectedLesson?.title, questionStyle: (() => { const s = QUESTION_STYLES.find(st => st.id === selectedQuestionStyle); return s ? `${s.name} (${s.desc})` : undefined; })(), trialType: selectedTrialType, foreignLanguage: selectedForeignLanguage, startIndex: initialTestsSoFar + allGeneratedItems.length + 1, totalQuestions: targetQCount, existingSharedQuestions: typeof existingQuestions !== 'undefined' ? existingQuestions : [] }
              );
              if (batchQuestions && batchQuestions.length > 0) {
                  const formattedBatch = batchQuestions.map((q: any) => ({
@@ -1003,17 +1397,20 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
         } else {
           setStatus({ type: 'info', message: `AI kaynak metni analiz ediyor ve ${targetQCount} adet soru hazırlıyor...` });
           
-          const BATCH_SIZE = 15; 
+          let BATCH_SIZE = 15; 
+          if (selectedTrialType === 'GENERAL' || selectedExamType === 'PAEM' || selectedExamType.includes('MİSYON') || selectedExamType === 'KPSS') {
+            BATCH_SIZE = 20; // Tam denemelerde blok kaymasını önlemek için 20'li paketler daha uyumludur (1-20, 21-40, 41-60 vb.)
+          }
           let textContent = jsonInput.trim();
           let totalBatches = Math.ceil(targetQCount / BATCH_SIZE);
           let charsPerBatch = 0;
           let startBatchIndex = 0;
           
-          if (isResume && aiResumeData) {
-             textContent = aiResumeData.textContent;
-             totalBatches = aiResumeData.totalBatches;
-             charsPerBatch = aiResumeData.charsPerBatch;
-             startBatchIndex = aiResumeData.resumeBatchIndex;
+          if (isResume && resumeScope) {
+             textContent = resumeScope.textContent;
+             totalBatches = resumeScope.totalBatches;
+             charsPerBatch = resumeScope.charsPerBatch;
+             startBatchIndex = resumeScope.resumeBatchIndex;
           } else {
             const MAX_CHARS_PER_CHUNK = 80000; 
             if (totalBatches > 0 && (textContent.length / totalBatches) > MAX_CHARS_PER_CHUNK) {
@@ -1070,7 +1467,11 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   courseTitle: selectedCourse?.title, 
                   lessonTitle: selectedLesson?.title,
                   questionStyle: (() => { const s = QUESTION_STYLES.find(st => st.id === selectedQuestionStyle); return s ? `${s.name} (${s.desc})` : undefined; })(),
-                  trialType: selectedTrialType
+                  trialType: selectedTrialType,
+                  foreignLanguage: selectedForeignLanguage,
+                  startIndex: testsSoFar + 1,
+                  totalQuestions: targetQCount,
+                  existingSharedQuestions: existingQuestions
                 }
               );
               
@@ -1094,6 +1495,10 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
               console.error(`Batch ${batchNum} Error:`, batchError);
               const errMsg = batchError.message?.toLowerCase() || "";
               
+              if (errMsg.includes("aborted_by_user")) {
+                throw batchError;
+              }
+
               if (errMsg.includes("kota doldu") || errMsg.includes("exceeded your current quota")) {
                 setAiResumeData({
                    resumeBatchIndex: i,
@@ -1103,47 +1508,13 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                    textContent,
                    targetCount: targetQCount
                 });
-                throw new Error("GÜNLÜK KOTA DOLDU: Seçtiği modelin ücretsiz günlük istek limiti tükendi. Lütfen 'Flash' modelini seçerek devam edin.");
+                throw new Error("GÜNLÜK KOTA DOLDU: Seçilen modelin ücretsiz günlük istek limiti tükendi. Lütfen 'Flash' modelini seçerek devam edin.");
               }
 
-              if (errMsg.includes("429") || errMsg.includes("limit") || errMsg.includes("quota") || errMsg.includes("too many requests") || errMsg.includes("503") || errMsg.includes("ulaşıldı")) {
-                fallbackCount++;
-                
-                if (fallbackCount > 3) {
-                  setAiResumeData({
-                     resumeBatchIndex: i,
-                     totalBatches,
-                     charsPerBatch,
-                     testsAlreadySaved: testsSoFar,
-                     textContent,
-                     targetCount: targetQCount
-                  });
-                  throw new Error("Üretim durduruldu. Hız Limitleri çok sık aşıldı! (Daha fazla beklenemiyor)");
-                }
-
-                let backoffDelay = Math.min(15000 * Math.pow(1.5, fallbackCount - 1), 120000);
-                
-                const waitMatch = batchError.message.match(/(\d+)\s+saniye/);
-                if (waitMatch && waitMatch[1]) {
-                    const secs = parseInt(waitMatch[1], 10);
-                    if (secs > 0) backoffDelay = (secs + 2) * 1000;
-                }
-
-                currentDelayMs = backoffDelay;
-                
-                setStatus({ type: 'info', message: `Kota Sınırı / Hız Limiti. ${Math.round(backoffDelay/1000)} sn bekleniyor ve tekrar denenecek (Deneme ${fallbackCount}/3)...` });
-                
-                const waitStart = Date.now();
-                while (Date.now() - waitStart < backoffDelay) {
-                   if (abortAIRef.current) throw new Error('ABORTED_BY_USER');
-                   await new Promise(r => setTimeout(r, 200));
-                }
-                i--;
-                continue;
-              }
+              fallbackCount++;
               
-              const testsSoFarAfterError = initialTestsSoFar + allGeneratedItems.filter(item => item._genType === 'test').length;
-              if (testsSoFarAfterError > 0) {
+              if (fallbackCount > 10) {
+                const testsSoFarAfterError = initialTestsSoFar + allGeneratedItems.filter(item => item._genType === 'test').length;
                 setAiResumeData({
                    resumeBatchIndex: i,
                    totalBatches,
@@ -1152,19 +1523,38 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                    textContent,
                    targetCount: targetQCount
                 });
-                setStatus({ type: 'warning', message: `Üretim durdu ancak ${testsSoFarAfterError} adet kurtarıldı: ${batchError.message}. Kalanlar için modeli değiştirip Devam Et diyebilirsiniz.` });
-                break;
-              } else {
-                if (fallbackCount < 3) {
-                  fallbackCount++;
-                  setStatus({ type: 'info', message: `Beklenmeyen hata. 10 saniye sonra tekrar deneniyor (${fallbackCount}/3)...` });
-                  await new Promise(r => setTimeout(r, 10000));
-                  i--;
-                  continue;
-                } else {
-                  throw batchError;
-                }
+                throw new Error(`Üretim durduruldu. Maksimum deneme sınırına (10/10) ulaşıldı! Son Hata: ${batchError.message}`);
               }
+
+              // Calculate retry delay with progressive backoff (e.g. 4s, 8s, 12s...)
+              let backoffDelay = Math.min(4000 * Math.pow(1.25, fallbackCount - 1), 60000);
+              
+              // If there's an explicit wait time in the message (e.g. "retry in X s" or "saniye")
+              const waitMatch = batchError.message?.match(/(\d+)\s*saniye/);
+              if (waitMatch && waitMatch[1]) {
+                  const secs = parseInt(waitMatch[1], 10);
+                  if (secs > 0) backoffDelay = (secs + 3) * 1000;
+              } else {
+                  const secMatch2 = batchError.message?.match(/retry in\s+([0-9.]+)\s*s/i);
+                  if (secMatch2 && secMatch2[1]) {
+                      backoffDelay = Math.ceil(parseFloat(secMatch2[1])) * 1000 + 2000;
+                  }
+              }
+
+              currentDelayMs = backoffDelay;
+              
+              setStatus({ 
+                type: 'info', 
+                message: `Geçici bir hata ile karşılaşıldı: ${batchError.message || 'Bilinmeyen Hata'}. ${Math.round(backoffDelay/1000)} saniye bekleniyor ve tekrar denenecek (Deneme ${fallbackCount}/10)...` 
+              });
+              
+              const waitStart = Date.now();
+              while (Date.now() - waitStart < backoffDelay) {
+                 if (abortAIRef.current) throw new Error('ABORTED_BY_USER');
+                 await new Promise(r => setTimeout(r, 200));
+              }
+              i--; // Retry this batch
+              continue;
             }
           }
         }
@@ -1202,6 +1592,539 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
       setIsGeneratingAI(false);
       setGenerationProgress(null);
     }
+  };
+
+  const refreshDbQuestionCount = () => {
+    if (selectedCourse?.id && selectedLesson?.id && selectedTestId) {
+      setIsLoadingDbCount(true);
+      const questionsRef = collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions');
+      const q = query(questionsRef, where('testId', '==', selectedTestId));
+      getDocs(q).then((qSnap) => {
+        setDbQuestionCount(qSnap.size);
+      }).catch(err => {
+        console.error("Failed to query DB question count:", err);
+      }).finally(() => {
+        setIsLoadingDbCount(false);
+      });
+    } else {
+      setDbQuestionCount(0);
+    }
+  };
+
+  const fetchAndShowDbQuestions = async () => {
+    if (!selectedCourse?.id || !selectedLesson?.id || !selectedTestId) return;
+    try {
+      setIsLoadingDbList(true);
+      const questionsRef = collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions');
+      const q = query(questionsRef, where('testId', '==', selectedTestId));
+      const qSnap = await getDocs(q);
+      const list = qSnap.docs.map(docSnap => ({
+        id: docSnap.id,
+        ref: docSnap.ref,
+        ...docSnap.data()
+      } as any));
+      // Sort by order
+      list.sort((a, b) => (a.order || 0) - (b.order || 0));
+      setLoadedDbQuestions(list);
+    } catch (err) {
+      console.error("Failed to load questions list:", err);
+    } finally {
+      setIsLoadingDbList(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showAlignmentPanel) {
+      fetchAndShowDbQuestions();
+    }
+  }, [showAlignmentPanel, dbQuestionCount]);
+
+  const handleDeleteSingleDbQuestion = async (item: any) => {
+    if (!window.confirm("Bu soruyu veritabanından kalıcı olarak silmek istediğinize emin misiniz?")) return;
+    try {
+      setStatus({ type: 'info', message: 'Soru siliniyor...' });
+      await deleteDoc(item.ref);
+      setStatus({ type: 'success', message: 'Soru başarıyla silindi.' });
+      setLoadedDbQuestions(prev => prev.filter(q => q.id !== item.id));
+      refreshDbQuestionCount();
+    } catch (err: any) {
+      setStatus({ type: 'error', message: `Silme hatası: ${err.message}` });
+    }
+  };
+
+  const handleAutoAlignExam = async () => {
+    if (!selectedCourse?.id || !selectedLesson?.id || !selectedTestId) {
+      alert("Lütfen önce ders, konu ve sınav seçin.");
+      return;
+    }
+
+    if (!window.confirm("Bu işlem, bu sınavdaki mükerrer/kopya tüm soruları silecek ve kalan soruların 'Sıra No' (order) alanlarını, başlıklarındaki gerçek soru numaralarına göre kusursuzca hizalayacaktır. Onaylıyor musunuz?")) {
+      return;
+    }
+
+    try {
+      setIsAligning(true);
+      setStatus({ type: 'info', message: 'Sınav verileri veritabanından çekiliyor ve analiz ediliyor...' });
+
+      const questionsRef = collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions');
+      const q = query(questionsRef, where('testId', '==', selectedTestId));
+      const qSnap = await getDocs(q);
+
+      if (qSnap.empty) {
+        setStatus({ type: 'warning', message: 'Hizalanacak soru bulunamadı.' });
+        setIsAligning(false);
+        return;
+      }
+
+      const rawQuestions = qSnap.docs.map(docSnap => ({
+        id: docSnap.id,
+        ref: docSnap.ref,
+        ...docSnap.data()
+      } as any));
+
+      // Duplication checker helper
+      const getNormalizedText = (txt: string) => {
+        return txt
+          .replace(/<\/?[^>]+(>|$)/g, "") // remove HTML
+          .replace(/^\s*(?:Soru\s*)?\d+[\.\-\s)]+/gi, "") // remove leading question numbers
+          .replace(/[^a-zA-Z0-9şığüçöâîûŞİĞÜÇÖÂÎÛ]/g, "") // keep only letters/numbers
+          .toLowerCase()
+          .trim();
+      };
+
+      const parseQuestionNumber = (text: string): number | null => {
+        const clean = text.replace(/<[^>]*>/g, '').trim();
+        let m = clean.match(/^\s*(?:Soru\s*)?(\d+)/i);
+        if (m) return parseInt(m[1], 10);
+        m = clean.match(/Soru\s*(\d+)/i);
+        if (m) return parseInt(m[1], 10);
+        return null;
+      };
+
+      // Sort rawQuestions by current order
+      rawQuestions.sort((a, b) => (a.order || 0) - (b.order || 0));
+
+      const seenTexts = new Set<string>();
+      const uniqueQuestions: any[] = [];
+      const duplicatesToDelete: any[] = [];
+
+      rawQuestions.forEach(q => {
+        const norm = getNormalizedText(q.text || "");
+        if (seenTexts.has(norm)) {
+          duplicatesToDelete.push(q);
+        } else {
+          seenTexts.add(norm);
+          uniqueQuestions.push(q);
+        }
+      });
+
+      setStatus({ type: 'info', message: `Mükerrer ve tekiller ayrıştırıldı. Tekil kalan: ${uniqueQuestions.length} soru. Silinecek mükerrer: ${duplicatesToDelete.length} soru.` });
+
+      const preparedQuestions = uniqueQuestions.map(q => {
+        const num = parseQuestionNumber(q.text || "");
+        return {
+          ...q,
+          parsedNum: num
+        };
+      });
+
+      // Sort by the question number in their text
+      preparedQuestions.sort((a, b) => {
+        if (a.parsedNum !== null && b.parsedNum !== null) {
+          return a.parsedNum - b.parsedNum;
+        }
+        if (a.parsedNum !== null) return -1;
+        if (b.parsedNum !== null) return 1;
+        return (a.order || 0) - (b.order || 0);
+      });
+
+      setStatus({ type: 'info', message: 'Soru sıra indeksleri güncelleniyor...' });
+      
+      let batch = writeBatch(db);
+      let batchCount = 0;
+
+      const occupiedOrders = new Set<number>();
+      const finalWriters: { ref: any, data: any }[] = [];
+
+      preparedQuestions.forEach((q) => {
+        let targetOrder = q.parsedNum !== null ? q.parsedNum - 1 : -1;
+        
+        if (targetOrder >= 0 && !occupiedOrders.has(targetOrder)) {
+          occupiedOrders.add(targetOrder);
+        } else {
+          let candidate = 0;
+          while (occupiedOrders.has(candidate)) {
+            candidate++;
+          }
+          targetOrder = candidate;
+          occupiedOrders.add(targetOrder);
+        }
+
+        finalWriters.push({
+          ref: q.ref,
+          data: {
+            order: targetOrder
+          }
+        });
+      });
+
+      // Commit update batches
+      for (const item of finalWriters) {
+        batch.update(item.ref, item.data);
+        batchCount++;
+        if (batchCount >= 450) {
+          await batch.commit();
+          batch = writeBatch(db);
+          batchCount = 0;
+        }
+      }
+
+      // Commit deletion batches
+      for (const dup of duplicatesToDelete) {
+        batch.delete(dup.ref);
+        batchCount++;
+        if (batchCount >= 450) {
+          await batch.commit();
+          batch = writeBatch(db);
+          batchCount = 0;
+        }
+      }
+
+      if (batchCount > 0) {
+        await batch.commit();
+      }
+
+      setStatus({ 
+        type: 'success', 
+        message: `Mükemmel Hizalandı! Toplam ${duplicatesToDelete.length} mükerrer soru temizlendi ve kalan ${uniqueQuestions.length} soru, başlık numaralarına göre doğru konu aralıklarına (sıralarına) yerleştirildi.` 
+      });
+      refreshDbQuestionCount();
+    } catch (err: any) {
+      console.error(err);
+      setStatus({ type: 'error', message: `Hizalama başarısız oldu: ${err.message}` });
+    } finally {
+      setIsAligning(false);
+    }
+  };
+
+  const handleResetExamQuestions = async () => {
+    if (!selectedCourse?.id || !selectedLesson?.id || !selectedTestId) {
+      alert("Lütfen önce bir sınav seçin.");
+      return;
+    }
+
+    if (!window.confirm("DİKKAT! Bu sınav altındaki TÜM sorular veritabanından kalıcı olarak silinecektir. Bu işlem kesinlikle geri alınamaz! Tamamıyla sıfırdan temiz bir sayfa açmak istediğinize emin misiniz?")) {
+      return;
+    }
+
+    try {
+      setIsAligning(true);
+      setStatus({ type: 'info', message: 'Tüm sorular siliniyor...' });
+
+      const questionsRef = collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions');
+      const q = query(questionsRef, where('testId', '==', selectedTestId));
+      const qSnap = await getDocs(q);
+
+      if (qSnap.empty) {
+        setStatus({ type: 'info', message: 'Bu sınavda silinecek hiç soru bulunmuyor.' });
+        setIsAligning(false);
+        return;
+      }
+
+      let batch = writeBatch(db);
+      let batchCount = 0;
+
+      for (const document of qSnap.docs) {
+        batch.delete(document.ref);
+        batchCount++;
+        if (batchCount >= 450) {
+          await batch.commit();
+          batch = writeBatch(db);
+          batchCount = 0;
+        }
+      }
+
+      if (batchCount > 0) {
+        await batch.commit();
+      }
+
+      setPreviewQuestions([]);
+      setStatus({ type: 'success', message: `Sınav tamamen sıfırlandı. Tüm ${qSnap.size} soru başarıyla silindi.` });
+      refreshDbQuestionCount();
+    } catch (err: any) {
+      console.error(err);
+      setStatus({ type: 'error', message: `Temizleme hatası: ${err.message}` });
+    } finally {
+      setIsAligning(false);
+    }
+  };
+
+  const handleSplitAndDistributeToNextTest = async (method?: 'interleaved' | 'block') => {
+    if (!selectedCourse?.id || !selectedLesson?.id || !selectedTestId) {
+      alert("Lütfen önce ders, konu ve sınav seçin.");
+      return;
+    }
+
+    if (!method) {
+      // Just trigger matching modal to allow safe choice
+      setShowSplitModal(true);
+      return;
+    }
+
+    try {
+      setIsAligning(true);
+      setShowSplitModal(false);
+      setStatus({ type: 'info', message: 'Sorular veritabanından çekilip analiz ediliyor...' });
+
+      const questionsRef = collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions');
+      const q = query(questionsRef, where('testId', '==', selectedTestId));
+      const qSnap = await getDocs(q);
+
+      if (qSnap.empty) {
+        setStatus({ type: 'warning', message: 'Dağıtılacak soru bulunamadı.' });
+        setIsAligning(false);
+        return;
+      }
+
+      const rawQuestions = qSnap.docs.map(docSnap => ({
+        id: docSnap.id,
+        ref: docSnap.ref,
+        ...docSnap.data()
+      } as any));
+
+      const parseQuestionNumber = (text: string): number | null => {
+        const clean = text.replace(/<[^>]*>/g, '').trim();
+        let m = clean.match(/^\s*(?:Soru\s*)?(\d+)/i);
+        if (m) return parseInt(m[1], 10);
+        m = clean.match(/Soru\s*(\d+)/i);
+        if (m) return parseInt(m[1], 10);
+        return null;
+      };
+
+      // Sort rawQuestions by their metadata order or parsed number to ensure exact original sequence
+      rawQuestions.sort((a, b) => {
+        const orderA = a.order !== undefined && a.order !== null ? a.order : 9999;
+        const orderB = b.order !== undefined && b.order !== null ? b.order : 9999;
+        if (orderA !== orderB) return orderA - orderB;
+        
+        const numA = parseQuestionNumber(a.text || "");
+        const numB = parseQuestionNumber(b.text || "");
+        if (numA !== null && numB !== null && numA !== numB) return numA - numB;
+        
+        return a.id.localeCompare(b.id);
+      });
+
+      const getNormalizedText = (txt: string) => {
+        return txt
+          .replace(/<\/?[^>]+(>|$)/g, "") // remove HTML
+          .replace(/^\s*(?:Soru\s*)?\d+[\.\-\s)]+/gi, "") // remove leading numbers
+          .replace(/[^a-zA-Z0-9şığüçöâîûŞİĞÜÇÖÂÎÛ]/g, "") // alphanumeric only
+          .toLowerCase()
+          .trim();
+      };
+
+      const testAQuestions: any[] = [];
+      const testBQuestions: any[] = [];
+
+      if (method === 'interleaved') {
+        // Method 1: Interleaved distribution (1-tek, 1-çift) sarmal dağılım
+        rawQuestions.forEach((q, idx) => {
+          if (idx % 2 === 0) {
+            testAQuestions.push(q);
+          } else {
+            testBQuestions.push(q);
+          }
+        });
+      } else {
+        // Method 2: Standard block split (ilk 100 kalır, 101 ve sonrası yeni sınava)
+        const seenTextsInA = new Set<string>();
+        const seenNumsInA = new Set<number>();
+
+        rawQuestions.forEach((q) => {
+          const norm = getNormalizedText(q.text || "");
+          const num = parseQuestionNumber(q.text || "");
+
+          let shouldGoToB = false;
+
+          if (seenTextsInA.has(norm)) {
+            shouldGoToB = true;
+          } else if (num !== null && seenNumsInA.has(num)) {
+            shouldGoToB = true;
+          } else if (num !== null && num > 100) {
+            shouldGoToB = true;
+          } else if (testAQuestions.length >= 100) {
+            shouldGoToB = true;
+          }
+
+          if (shouldGoToB) {
+            testBQuestions.push(q);
+          } else {
+            seenTextsInA.add(norm);
+            if (num !== null) seenNumsInA.add(num);
+            testAQuestions.push(q);
+          }
+        });
+      }
+
+      if (testBQuestions.length === 0) {
+        setStatus({ type: 'warning', message: 'Mevcut sınavda yeni sınava dağıtılacak fazla veya kopya soru tespit edilmedi. Tüm sorular zaten sığmaktadır.' });
+        setIsAligning(false);
+        return;
+      }
+
+      setStatus({ type: 'info', message: 'Yeni Deneme sınavı oluşturuluyor...' });
+
+      // Find current test to name the new one nicely
+      const currentTestObj = tests.find(t => t.id === selectedTestId);
+      const currentTitle = currentTestObj?.title || 'Deneme';
+      const currentOrder = currentTestObj?.order || 0;
+
+      const getNextTestTitle = (title: string): string => {
+        const numberMatches = title.match(/\d+/g);
+        if (numberMatches && numberMatches.length > 0) {
+          const lastNumberStr = numberMatches[numberMatches.length - 1];
+          const lastNumber = parseInt(lastNumberStr, 10);
+          const lastIndex = title.lastIndexOf(lastNumberStr);
+          if (lastIndex !== -1) {
+            return title.substring(0, lastIndex) + (lastNumber + 1) + title.substring(lastIndex + lastNumberStr.length);
+          }
+        }
+        return `${title} - 2. Deneme`;
+      };
+
+      const newTestTitle = getNextTestTitle(currentTitle);
+      const newTestOrder = currentOrder + 1;
+
+      // Create new Test document
+      const testsCollRef = collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'tests');
+      const newTestDoc = doc(testsCollRef);
+      const newTestId = newTestDoc.id;
+
+      await setDoc(newTestDoc, {
+        id: newTestId,
+        courseId: selectedCourse.id,
+        lessonId: selectedLesson.id,
+        title: newTestTitle,
+        order: newTestOrder,
+        createdAt: new Date().toISOString()
+      });
+
+      setStatus({ type: 'info', message: `Yeni sınav "${newTestTitle}" oluşturuldu. Soruların sıra numaraları / başlıkları hizalanıyor...` });
+
+      const finalWriters: { ref: any, data: any }[] = [];
+
+      // Process Test A questions (keep in existing test, reorder 1 to X)
+      testAQuestions.forEach((q, idx) => {
+        const targetOrder = idx;
+        const newQuestionNum = idx + 1;
+        const cleanedBody = formatExamText(q.text || "", false);
+        const newText = `<b>Soru ${newQuestionNum}:</b> ${cleanedBody}`;
+
+        finalWriters.push({
+          ref: q.ref,
+          data: {
+            order: targetOrder,
+            text: newText
+          }
+        });
+      });
+
+      // Process Test B questions (move to new test, reorder 1 to Y)
+      testBQuestions.forEach((q, idx) => {
+        const targetOrder = idx;
+        const newQuestionNum = idx + 1;
+        const cleanedBody = formatExamText(q.text || "", false);
+        const newText = `<b>Soru ${newQuestionNum}:</b> ${cleanedBody}`;
+
+        finalWriters.push({
+          ref: q.ref,
+          data: {
+            testId: newTestId,
+            order: targetOrder,
+            text: newText
+          }
+        });
+      });
+
+      // Batch save
+      let batch = writeBatch(db);
+      let batchCount = 0;
+
+      for (const item of finalWriters) {
+        batch.update(item.ref, item.data);
+        batchCount++;
+        if (batchCount >= 450) {
+          await batch.commit();
+          batch = writeBatch(db);
+          batchCount = 0;
+        }
+      }
+
+      if (batchCount > 0) {
+        await batch.commit();
+      }
+
+      setStatus({
+        type: 'success',
+        message: `Tebrikler! Sorular başarıyla ayrıştırıldı. ${testAQuestions.length} adet soru mevcut sınavda kalırken, özenle ayrıştırılan diğer ${testBQuestions.length} adet soru konu ve dağılım sırasını korumak üzere yeni oluşturulan "${newTestTitle}" sınavına aktarıldı!`
+      });
+
+      // Update content version to force client state refresh
+      await updateContentVersion(`courses/${selectedCourse.id}/lessons/${selectedLesson.id}`);
+      
+      // Refresh question count
+      refreshDbQuestionCount();
+    } catch (err: any) {
+      console.error(err);
+      setStatus({ type: 'error', message: `Dağıtma işlemi başarısız oldu: ${err.message}` });
+    } finally {
+      setIsAligning(false);
+    }
+  };
+
+  const handleCompleteMissingQuestions = async () => {
+    if (!selectedCourse?.id || !selectedLesson?.id || !selectedTestId) {
+      setStatus({ type: 'error', message: 'Lütfen önce eksiklerini tamamlamak istediğiniz ders, konu ve sınavı seçin.' });
+      return;
+    }
+
+    const currentCount = dbQuestionCount;
+    const targetCount = 100;
+
+    if (currentCount >= targetCount) {
+      setStatus({ type: 'info', message: `Bu sınav zaten ${currentCount} soruya sahip. Tamamlanacak eksik soru bulunmuyor.` });
+      return;
+    }
+
+    const questionsToGenerate = targetCount - currentCount;
+
+    // Set clearExisting to false so it appends the new questions to Firestore instead of overwriting!
+    setClearExisting(false);
+    
+    // Set AI question count so UI displays it
+    setAiQuestionCount(questionsToGenerate);
+
+    // Build the exact resume context to bypass source check and start at currentCount + 1
+    const textContentForAi = jsonInput.trim() || `${selectedCourse?.title || 'PAEM'} ${selectedLesson?.title || 'Sınavı'} Konu ve Soru Müfredatı Kapsamı`;
+    const directResumePayload = {
+       resumeBatchIndex: 0,
+       totalBatches: 1,
+       charsPerBatch: Math.max(10000, textContentForAi.length),
+       testsAlreadySaved: currentCount,
+       textContent: textContentForAi,
+       targetCount: targetCount
+    };
+    
+    setAiResumeData(directResumePayload);
+
+    setStatus({ 
+      type: 'info', 
+      message: `Eksik Sorular Hazırlanıyor: Sınav ${currentCount} sorudan 100 soruya tamamlanacak. (${currentCount + 1}. soru ile başlayacak şekilde ${questionsToGenerate} soru üretiliyor...)` 
+    });
+
+    setTimeout(() => {
+      handleAIGeneration(true, directResumePayload);
+    }, 100);
   };
 
   const handleUpload = async () => {
@@ -1356,7 +2279,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             return; // Skip normal collection saving
           }
 
-          const collPath = type === 'test' ? 'questions' : (type === 'flash' ? 'flashcards' : 'mnemonics');
+          const collPath = (type === 'test' || type === 'summary') ? 'questions' : (type === 'flash' ? 'flashcards' : 'mnemonics');
           const targetColl = collection(db, 'courses', selectedCourse!.id, 'lessons', selectedLesson!.id, collPath);
           const newDocRef = doc(targetColl);
           
@@ -1370,8 +2293,11 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             order: i + index,
             createdAt: new Date().toISOString()
           };
-          if (type === 'test') {
+          if (type === 'test' || type === 'summary') {
             data.testId = selectedTestId;
+            if (type === 'summary') {
+              data.isSummary = true;
+            }
           }
           batch.set(newDocRef, data);
         });
@@ -1475,6 +2401,163 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
 
       {selectedLesson && (
         <div className="flex flex-col space-y-4">
+          {selectedTestId && !isLoadingDbCount && (
+            <div className="flex flex-col space-y-3 w-full">
+              <motion.div 
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="w-full p-4.5 bg-gradient-to-br from-indigo-50 to-blue-50/50 rounded-2xl border border-indigo-100/80 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-sm"
+              >
+                <div className="flex items-center space-x-3.5 w-full sm:w-auto">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
+                    <Target className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-xs text-indigo-950 uppercase tracking-tight">Sınav Tamamlama Gücü & Öz Denetim</h4>
+                    <p className="text-[11px] font-semibold text-neutral-600 mt-0.5">
+                      Sınavda şu an veritabanında <span className="text-indigo-600 font-bold text-sm bg-indigo-100/70 px-2 py-0.5 rounded-md">{dbQuestionCount}</span> soru yüklü.
+                    </p>
+                  </div>
+                </div>
+                
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowAlignmentPanel(!showAlignmentPanel)}
+                    className={`h-10 px-4 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-2 active:scale-95 transition-all outline-none border ${
+                      showAlignmentPanel 
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-sm' 
+                        : 'bg-white hover:bg-neutral-50 text-indigo-950 border-indigo-100 shadow-sm'
+                    }`}
+                  >
+                    <span>🛠️ Düzenleme & Hizalama Masası</span>
+                    <ChevronDown className={`w-4 h-4 transition-transform ${showAlignmentPanel ? 'rotate-180' : ''}`} />
+                  </button>
+
+                  {dbQuestionCount < 100 ? (
+                    <button
+                      type="button"
+                      onClick={handleCompleteMissingQuestions}
+                      disabled={isGeneratingAI}
+                      className="h-10 px-5 bg-gradient-to-br from-indigo-600 to-blue-700 hover:from-indigo-700 hover:to-blue-800 text-white rounded-xl text-[11px] font-black uppercase tracking-wider shadow-md shadow-indigo-600/10 flex items-center justify-center gap-2 active:scale-95 transition-all disabled:opacity-50"
+                    >
+                      <Sparkles className="w-4 h-4 text-amber-300 fill-current animate-pulse shrink-0" />
+                      <span>Eksikleri AI İle Tamamla ({dbQuestionCount + 1} - 100)</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-emerald-50 text-emerald-700 border border-emerald-100 rounded-xl text-[10px] font-black uppercase tracking-wider shrink-0 shadow-sm leading-none">
+                      <CheckCircle className="w-4 h-4 shrink-0" />
+                      <span>Sınav Tamamlandı ({dbQuestionCount} Soru Sınırda)</span>
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+
+              <AnimatePresence>
+                {showAlignmentPanel && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="w-full bg-white rounded-2xl border border-neutral-100 p-5 shadow-sm overflow-hidden flex flex-col space-y-4"
+                  >
+                    <div className="flex flex-col border-b border-neutral-100 pb-4 gap-4">
+                      <div>
+                        <h3 className="text-sm font-black text-neutral-900 flex items-center gap-1.5">
+                          <span>🛠️ Sınav Düzenleme & Hizalama Masası</span>
+                          <span className="px-2 py-0.5 bg-indigo-50 text-indigo-600 border border-indigo-100 text-[10px] font-black rounded-md">YAZICI & KOORDİNATÖR</span>
+                        </h3>
+                        <p className="text-[11px] text-neutral-500 font-semibold mt-1">
+                          Veritabanında bulunan {dbQuestionCount} sorunun mükerrer olanlarını temizleyin, soru sıra numaralarını başlığa göre yeniden hizalayın, fazla soruları silmek yerine yeni bir Denemeye aktarın veya soruları tek tek silin.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 w-full">
+                        <button
+                          type="button"
+                          onClick={handleAutoAlignExam}
+                          disabled={isAligning}
+                          className="h-11 px-4 bg-amber-500 hover:bg-amber-600 active:scale-98 disabled:opacity-50 text-white text-[11px] font-black uppercase tracking-wider rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 w-full text-center"
+                        >
+                          {isAligning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span>🔧 Mükerrerleri Ayıkla & 1-100 Hizala</span>}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSplitAndDistributeToNextTest()}
+                          disabled={isAligning}
+                          className="h-11 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-98 disabled:opacity-50 text-white text-[11px] font-black uppercase tracking-wider rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 w-full text-center"
+                        >
+                          {isAligning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span>🔄 Fazla Soruları Yeni Denemeye Dağıt</span>}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleResetExamQuestions}
+                          disabled={isAligning}
+                          className="h-11 px-4 bg-red-600 hover:bg-red-700 active:scale-98 disabled:opacity-50 text-white text-[11px] font-black uppercase tracking-wider rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 w-full text-center"
+                        >
+                          <span>🗑️ Tüm Sınavı Sıfırla (Temiz Sayfa)</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {isLoadingDbList ? (
+                      <div className="p-8 flex items-center justify-center text-neutral-500 text-xs font-semibold gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin text-neutral-400" />
+                        <span>Sınavdaki sorular yükleniyor, lütfen bekleyin...</span>
+                      </div>
+                    ) : loadedDbQuestions.length === 0 ? (
+                      <div className="p-8 text-center text-neutral-400 text-xs font-semibold">
+                        Bu sınav altında henüz kaydedilmiş hiçbir soru bulunmuyor.
+                      </div>
+                    ) : (
+                      <div className="flex flex-col space-y-2 max-h-[350px] overflow-y-auto pr-1">
+                        <p className="text-[10px] font-black text-indigo-600 uppercase tracking-widest px-1">Veritabanındaki Sorular ({loadedDbQuestions.length}):</p>
+                        <div className="grid grid-cols-1 divide-y divide-neutral-100">
+                          {loadedDbQuestions.map((item, idx) => {
+                            // Extract clear question number
+                            const txt = (item.text || "").replace(/<[^>]*>/g, '').trim();
+                            const leadingNumber = txt.match(/^\s*(?:Soru\s*)?(\d+)/i)?.[1] || (idx + 1).toString();
+                            
+                            return (
+                              <div key={item.id} className="py-2.5 px-2 hover:bg-neutral-50 flex items-center justify-between gap-4 transition-colors">
+                                <div className="flex items-center space-x-3.5 min-w-0 flex-1">
+                                  <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100/70 text-indigo-700 flex items-center justify-center font-bold text-xs shrink-0">
+                                    {leadingNumber}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-bold text-neutral-800 truncate">
+                                      {txt}
+                                    </p>
+                                    <div className="flex items-center gap-2 mt-1">
+                                      <span className="text-[9px] font-black text-neutral-400 uppercase tracking-wide">
+                                        MetaData Sırası: {item.order ?? idx}
+                                      </span>
+                                      <span className="text-neutral-300 text-[9px]">•</span>
+                                      <span className="text-[9px] font-black text-indigo-500 uppercase tracking-wide">
+                                        Şıklar: {item.options?.length || 0} adet
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteSingleDbQuestion(item)}
+                                  className="w-8 h-8 rounded-lg text-red-500 hover:text-red-700 hover:bg-red-50 flex items-center justify-center transition-colors shrink-0"
+                                  title="Soruyu Veritabanından Sil"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 px-1">
             <label className="text-sm font-bold text-neutral-700 whitespace-nowrap">Soru Verisi</label>
             
@@ -1489,6 +2572,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   <div className="flex bg-white p-1 rounded-xl border border-amber-200 h-10 lg:h-9">
                     {[
                       { id: 'test', label: 'Test', icon: HelpCircle },
+                      { id: 'summary', label: 'Özet', icon: BookOpen },
                       { id: 'flash', label: 'Kart', icon: Layers },
                       { id: 'mnemonic', label: 'Şifre', icon: BrainCircuit },
                       { id: 'story', label: 'Hikaye', icon: Sparkles }
@@ -1664,6 +2748,51 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   </AnimatePresence>
                 </div>
 
+                {selectedExamType.startsWith('MİSYON') && (
+                  <div className="relative w-full lg:w-auto">
+                    <button 
+                      onClick={() => setShowForeignLanguageSelector(!showForeignLanguageSelector)}
+                      className="w-full h-10 lg:h-9 flex items-center justify-between space-x-2 px-4 bg-white hover:bg-neutral-50 rounded-xl lg:rounded-lg text-[11px] lg:text-[10px] font-bold text-neutral-600 transition-all active:scale-95 border border-amber-200 shadow-sm"
+                    >
+                      <div className="flex items-center space-x-2 min-w-0">
+                        <span className="truncate">Dil: {selectedForeignLanguage}</span>
+                      </div>
+                      <ChevronDown className={`w-3.5 h-3.5 flex-shrink-0 transition-transform ${showForeignLanguageSelector ? 'rotate-180' : ''}`} />
+                    </button>
+
+                    <AnimatePresence>
+                      {showForeignLanguageSelector && (
+                        <>
+                          <div className="fixed inset-0 z-[210] bg-black/5" onClick={() => setShowForeignLanguageSelector(false)} />
+                          <motion.div
+                            initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                            className="absolute left-0 lg:left-0 lg:right-auto bottom-full lg:bottom-auto lg:top-full mb-2 lg:mb-0 lg:mt-2 bg-white rounded-xl shadow-xl border border-neutral-100 p-2 z-[220] min-w-[150px] overflow-hidden"
+                          >
+                            <div className="flex flex-col">
+                              {FOREIGN_LANGUAGES.map((lang) => (
+                                <button
+                                  key={lang}
+                                  onClick={() => {
+                                    setSelectedForeignLanguage(lang);
+                                    setShowForeignLanguageSelector(false);
+                                  }}
+                                  className={`w-full text-left px-3 py-2 rounded-lg transition-all text-xs font-bold ${
+                                    selectedForeignLanguage === lang ? 'bg-amber-100 text-amber-700' : 'hover:bg-neutral-50 text-neutral-600'
+                                  }`}
+                                >
+                                  {lang}
+                                </button>
+                              ))}
+                            </div>
+                          </motion.div>
+                        </>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                )}
+
                 <div className="relative w-full lg:w-auto">
                   <button 
                     onClick={() => setShowTrialTypeSelector(!showTrialTypeSelector)}
@@ -1754,7 +2883,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   <input 
                     type="number" 
                     min="1" 
-                    max="100" 
+                    max="150" 
                     value={aiQuestionCount}
                     onChange={(e) => setAiQuestionCount(parseInt(e.target.value) || 10)}
                     className="w-10 h-7 bg-neutral-50 border border-neutral-100 rounded-lg text-[11px] font-bold text-center focus:ring-1 focus:ring-amber-500"
@@ -1799,7 +2928,10 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                       )}
                       <button 
                          onClick={() => handleAIGeneration(false)}
-                         disabled={!jsonInput.trim() && selectedImages.length === 0}
+                         disabled={(() => {
+                           const isSourceRequired = aiGenTypes.includes('flash') || aiGenTypes.includes('mnemonic') || (aiGenTypes.includes('story') && storySource === 'content');
+                           return isSourceRequired && !jsonInput.trim() && selectedImages.length === 0;
+                         })()}
                          className="flex-1 lg:flex-none h-11 lg:h-9 px-10 bg-gradient-to-br from-blue-600 to-indigo-700 text-white rounded-xl lg:rounded-lg text-[12px] lg:text-[11px] font-black uppercase tracking-widest hover:opacity-90 hover:shadow-lg hover:scale-[1.02] transition-all disabled:opacity-50 flex items-center justify-center shadow-md shadow-blue-500/20"
                       >
                          <Sparkles className="w-4 h-4 mr-2" />
@@ -1896,6 +3028,25 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
               <span>Dosyadan Oku</span>
             </button>
 
+            <button
+              onClick={toggleRecording}
+              disabled={isTranscribing}
+              type="button"
+              className={`flex-1 md:flex-initial flex items-center justify-center space-x-2 px-4 py-2 rounded-xl text-xs font-bold transition-all border ${
+                isRecording 
+                  ? 'bg-rose-50 text-rose-600 border-rose-200 animate-pulse'
+                  : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-50'
+              } disabled:opacity-50`}
+            >
+              {isTranscribing ? (
+                <><Loader2 className="w-4 h-4 animate-spin" /> İşleniyor...</>
+              ) : isRecording ? (
+                <><Square className="w-4 h-4" fill="currentColor" /> Kaydı Bitir</>
+              ) : (
+                <><Mic className="w-4 h-4" /> Sesli Kaydet</>
+              )}
+            </button>
+
             <div className="flex-1 md:flex-initial flex items-center bg-white border border-neutral-200 rounded-xl overflow-hidden focus-within:border-red-400 transition-colors">
               <div className="pl-3 pr-1">
                 <Youtube className="w-4 h-4 text-red-600" />
@@ -1905,6 +3056,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                 placeholder="YouTube Linki"
                 value={youtubeUrl}
                 onChange={(e) => setYoutubeUrl(e.target.value)}
+                onPaste={handleYoutubePaste}
                 className="w-full md:w-32 lg:w-48 px-2 py-2 text-xs font-bold bg-transparent outline-none border-none placeholder:text-neutral-300"
               />
               <button 
@@ -1961,6 +3113,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
           isGeneratingAI={isGeneratingAI}
           value={jsonInput}
           onChange={handleJsonInputChange}
+          onPaste={handleMainTextAreaPaste}
           disabled={isGeneratingAI}
         />
         
@@ -2036,6 +3189,96 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
 
       {/* Preview Modal */}
       <AnimatePresence>
+        {showSplitModal && (
+          <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white rounded-[2rem] w-full max-w-xl shadow-2xl overflow-hidden flex flex-col border border-neutral-100 max-h-[90vh]"
+            >
+              <div className="p-6 border-b border-neutral-100 bg-neutral-50 flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-black text-neutral-900 flex items-center gap-2">
+                    <span>🔀 Fazla Soruları Nasıl Dağıtalım?</span>
+                    <span className="px-2 py-0.5 bg-indigo-50 text-indigo-600 border border-indigo-100 text-[10px] font-black rounded-md">AKILLI DESTEK</span>
+                  </h3>
+                  <p className="text-xs text-neutral-500 font-medium mt-0.5">Toplam yüklü {dbQuestionCount} soru tespit edildi.</p>
+                </div>
+                <button 
+                  onClick={() => setShowSplitModal(false)}
+                  className="w-8 h-8 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-600 flex items-center justify-center transition-all cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto space-y-4">
+                <div className="p-4 bg-blue-50 border border-blue-100 rounded-2xl flex gap-3">
+                  <BrainCircuit className="w-5 h-5 text-blue-600 shrink-0 mt-0.5 animate-pulse" />
+                  <p className="text-[11px] text-blue-800 font-bold leading-relaxed">
+                    Sistemimiz, sorularınızın konu ve soru dağılımının mükemmel bir sarmaldan (1. Soru 1. Sınav, 2. Soru 2. Sınav şeklinde) oluşup oluşmadığını kontrol etti. Sorularımızın konu-soru dağılım bütünlüğünü korumak için aşağıdaki iki yöntemden birini seçebilirsiniz:
+                  </p>
+                </div>
+
+                {/* Method 1 Card */}
+                <button
+                  type="button"
+                  onClick={() => handleSplitAndDistributeToNextTest('interleaved')}
+                  className="w-full text-left p-4 rounded-2xl bg-gradient-to-br from-emerald-50/80 to-teal-50/50 hover:from-emerald-100/60 hover:to-teal-100/40 border border-emerald-100 hover:border-emerald-200 shadow-sm hover:shadow transition-all group flex flex-col space-y-1.5 cursor-pointer relative"
+                >
+                  <span className="absolute top-4 right-4 bg-emerald-600 text-white text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-full shadow-sm">
+                    Tavsiye Edilen (Önerilen)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-sm shrink-0">1</div>
+                    <h4 className="text-xs font-black text-neutral-900 group-hover:text-emerald-950 uppercase tracking-wide">
+                      Ayrık / Sarmal Tek-Çift Dağıtımı
+                    </h4>
+                  </div>
+                  <p className="text-[11px] text-neutral-600 font-semibold leading-relaxed">
+                    Soruları sırayla çeker ve birini mevcut sınava, bir diğerini 2. sınava sarmal olarak böler (<b>1-3-5...</b> nolu sorular mevcut, <b>2-4-6...</b> nolu sorular yeni sınava).
+                  </p>
+                  <div className="pt-1.5 flex items-center gap-4 text-[10px] text-emerald-800 font-bold">
+                    <span>Mevcut Sınav (Tekler): <b>{Math.ceil(dbQuestionCount / 2)} Soru</b></span>
+                    <span>2. Sınav (Çiftler): <b>{Math.floor(dbQuestionCount / 2)} Soru</b></span>
+                  </div>
+                </button>
+
+                {/* Method 2 Card */}
+                <button
+                  type="button"
+                  onClick={() => handleSplitAndDistributeToNextTest('block')}
+                  className="w-full text-left p-4 rounded-2xl bg-neutral-50 hover:bg-neutral-100 border border-neutral-200 hover:border-neutral-300 shadow-sm transition-all group flex flex-col space-y-1.5 cursor-pointer"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-lg bg-neutral-200 text-neutral-700 flex items-center justify-center font-bold text-sm shrink-0">2</div>
+                    <h4 className="text-xs font-black text-neutral-900 uppercase tracking-wide">
+                      Klasik Blok Sıralı Bölme
+                    </h4>
+                  </div>
+                  <p className="text-[11px] text-neutral-600 font-semibold leading-relaxed">
+                    İlk 100 soruyu kesintisiz mevcut sınavda (1-100 arası) bırakır. Geriye kalan tüm soruları (101. ve sonrakileri) yeni sınava aktarır.
+                  </p>
+                  <div className="pt-1.5 flex items-center gap-4 text-[10px] text-neutral-600 font-bold">
+                    <span>Mevcut Sınav: <b>{Math.min(dbQuestionCount, 100)} Soru</b></span>
+                    <span>2. Sınav: <b>{Math.max(0, dbQuestionCount - 100)} Soru</b></span>
+                  </div>
+                </button>
+              </div>
+
+              <div className="p-4 bg-neutral-50 border-t border-neutral-100 flex items-center justify-end">
+                <button
+                  onClick={() => setShowSplitModal(false)}
+                  className="px-5 h-9 bg-neutral-200 hover:bg-neutral-300 text-neutral-700 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer"
+                >
+                  VAZGEÇ / KAPAT
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+
         {showPreview && (
           <div className="fixed inset-0 z-[200] flex items-center justify-center p-0 md:p-4 bg-black/60 backdrop-blur-md">
             <motion.div
@@ -2052,24 +3295,26 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   <p className="text-xs md:text-sm text-neutral-500">{previewQuestions.length} içerik yüklenecek.</p>
                 </div>
                 <div className="flex items-center space-x-2">
-                  <div className="hidden sm:flex bg-white p-1 rounded-xl shadow-sm border border-neutral-100 mr-2">
-                    <button
-                      onClick={() => exportQuestionsToWord(previewQuestions, selectedLesson?.title || "Önizleme", selectedCourse?.title)}
-                      className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest text-neutral-600 hover:bg-blue-50 hover:text-blue-600 transition-all flex items-center"
-                      title="Hazırlanan Soruları Word Olarak İndir"
-                    >
-                      <FileDown className="w-3.5 h-3.5 mr-1" />
-                      DOCX
-                    </button>
-                    <button
-                      onClick={() => exportQuestionsToPDF(previewQuestions, selectedLesson?.title || "Önizleme", selectedCourse?.title)}
-                      className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest text-neutral-600 hover:bg-red-50 hover:text-red-600 transition-all flex items-center"
-                      title="Hazırlanan Soruları PDF Olarak İndir"
-                    >
-                      <FileDown className="w-3.5 h-3.5 mr-1" />
-                      PDF
-                    </button>
-                  </div>
+                  {isAdmin && (
+                    <div className="hidden sm:flex bg-white p-1 rounded-xl shadow-sm border border-neutral-100 mr-2">
+                      <button
+                        onClick={() => exportQuestionsToWord(previewQuestions, selectedLesson?.title || "Önizleme", selectedCourse?.title)}
+                        className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest text-neutral-600 hover:bg-blue-50 hover:text-blue-600 transition-all flex items-center"
+                        title="Hazırlanan Soruları Word Olarak İndir"
+                      >
+                        <FileDown className="w-3.5 h-3.5 mr-1" />
+                        DOCX
+                      </button>
+                      <button
+                        onClick={() => exportQuestionsToPDF(previewQuestions, selectedLesson?.title || "Önizleme", selectedCourse?.title)}
+                        className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest text-neutral-600 hover:bg-emerald-50 hover:text-emerald-600 transition-all flex items-center"
+                        title="PDF Olarak İndir"
+                      >
+                        <FileDown className="w-3.5 h-3.5 mr-1 text-emerald-500" />
+                        PDF İNDİR
+                      </button>
+                    </div>
+                  )}
                   <button 
                     onClick={() => setShowPreview(false)}
                     className="p-2 hover:bg-neutral-200 rounded-xl transition-colors"
@@ -2222,14 +3467,33 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                     <div className="flex items-center justify-between">
                       <div className="flex items-center space-x-2">
                         <span className="bg-neutral-900 text-white px-3 py-1 rounded-lg font-black text-[10px] uppercase tracking-widest">Soru {idx + 1}</span>
+                        {q.text.includes('<svg') && (
+                          <span className="bg-indigo-100 text-indigo-700 px-2.5 py-1 rounded-lg font-black text-[9px] uppercase tracking-wide border border-indigo-200">Şekilli Soru</span>
+                        )}
                       </div>
-                      <button 
-                        onClick={() => { setEditingIndex(idx); setEditingText(q.text); }}
-                        className="p-2 bg-white border border-neutral-200 rounded-xl text-neutral-600 hover:text-blue-600 hover:border-blue-200 transition-all flex items-center space-x-1 text-[10px] font-bold uppercase"
-                      >
-                        <Pencil className="w-3 h-3" />
-                        <span>Metni Düzenle</span>
-                      </button>
+                      <div className="flex items-center space-x-2">
+                        <button 
+                          onClick={() => handleAIEnhanceSVG(idx, q)}
+                          disabled={fixingOptionId === `${idx}-svg`}
+                          className="p-2 bg-indigo-50 border border-indigo-200 rounded-xl text-indigo-700 hover:bg-indigo-100/80 transition-all flex items-center space-x-1 text-[10px] font-bold uppercase disabled:opacity-50 disabled:cursor-not-allowed"
+                          title="Soru görselini AI modelleri ile üst düzey belirgin, okunaklı ve profesyonel hale getirir."
+                        >
+                          {fixingOptionId === `${idx}-svg` ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-indigo-700" />
+                          ) : (
+                            <Sparkles className="w-3 h-3 text-indigo-600" />
+                          )}
+                          <span>Görseli Geliştir / Çiz (AI)</span>
+                        </button>
+
+                        <button 
+                          onClick={() => { setEditingIndex(idx); setEditingText(q.text); }}
+                          className="p-2 bg-white border border-neutral-200 rounded-xl text-neutral-600 hover:text-blue-600 hover:border-blue-200 transition-all flex items-center space-x-1 text-[10px] font-bold uppercase"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Metni Düzenle</span>
+                        </button>
+                      </div>
                     </div>
 
                     {editingIndex === idx ? (
@@ -2287,40 +3551,71 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                         </p>
                       </div>
                     ) : (
-                      <div className="prose prose-neutral max-w-none prose-p:text-sm prose-p:text-neutral-800 prose-p:leading-relaxed whitespace-pre-wrap">
+                      <div className="relative group/qtext prose prose-neutral max-w-none prose-p:text-sm prose-p:text-neutral-800 prose-p:leading-relaxed whitespace-pre-wrap rounded-xl p-2 hover:bg-neutral-50 transition-colors">
                         <ReactMarkdown 
                           remarkPlugins={[remarkMath]}
-                          rehypePlugins={[rehypeRaw, rehypeKatex]}
+                          rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
                           components={safeMarkdownComponents}
                         >
                           {q.text}
                         </ReactMarkdown>
+                        {/* AI Soru Metni Düzeltme Butonu */}
+                        <button
+                          onClick={() => handleAIFixQuestionText(idx, q)}
+                          disabled={fixingOptionId === `${idx}-text`}
+                          className="absolute top-2 right-2 p-1.5 bg-blue-100 text-blue-600 rounded-lg opacity-0 group-hover/qtext:opacity-100 shadow-sm transition-all hover:bg-blue-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                          title="Soru metnini AI ile yeniden oluştur/düzelt (Anlam bozukluğunu giderir)"
+                        >
+                          {fixingOptionId === `${idx}-text` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                       </div>
                     )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       {q.options.map((opt: string, oIdx: number) => (
-                        <div key={oIdx} className={`p-3 rounded-xl border text-xs font-medium ${oIdx === q.correctAnswer ? 'bg-green-50 border-green-200 text-green-700' : 'bg-white border-neutral-200 text-neutral-600'}`}>
+                        <div key={oIdx} className={`relative p-3 rounded-xl border text-xs font-medium group/opt ${oIdx === q.correctAnswer ? 'bg-green-50 border-green-200 text-green-700' : 'bg-white border-neutral-200 text-neutral-600'}`}>
                           <span className="font-black mr-2">{String.fromCharCode(65 + oIdx)})</span>
                           <ReactMarkdown 
                             remarkPlugins={[remarkMath]}
-                            rehypePlugins={[rehypeRaw, rehypeKatex]}
-                            components={safeMarkdownComponents}
+                            rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
+                            components={inlineMarkdownComponents}
                           >
                             {opt}
                           </ReactMarkdown>
+                          {/* AI Düzeltme Butonu */}
+                          <button
+                            onClick={() => handleAIFixOption(idx, oIdx, q)}
+                            disabled={fixingOptionId === `${idx}-${oIdx}`}
+                            className="absolute top-2 right-2 p-1.5 bg-blue-100 text-blue-600 rounded-lg opacity-0 group-hover/opt:opacity-100 shadow-sm transition-all hover:bg-blue-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                            title="Bu şıkkı AI ile yeniden oluştur/düzelt"
+                          >
+                            {fixingOptionId === `${idx}-${oIdx}` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="w-3.5 h-3.5" />
+                            )}
+                          </button>
                         </div>
                       ))}
                     </div>
                     {q.explanation && (
-                      <div className="p-4 bg-blue-50 rounded-xl border border-blue-100 text-xs text-blue-700">
-                        <p className="font-black mb-1 uppercase tracking-widest text-[9px]">Açıklama:</p>
-                        <ReactMarkdown 
-                          remarkPlugins={[remarkMath]}
-                          rehypePlugins={[rehypeRaw, rehypeKatex]}
-                          components={safeMarkdownComponents}
-                        >
-                          {q.explanation}
-                        </ReactMarkdown>
+                      <div className="mt-2 p-4 bg-blue-50/50 rounded-xl border border-blue-100/50 text-xs text-blue-800">
+                        <p className="font-black mb-2 uppercase tracking-widest text-[10px] flex items-center text-blue-700">
+                          <BookOpen className="w-3.5 h-3.5 mr-1.5" />
+                          {idx + 1}. Sorunun Çözümü / Açıklaması:
+                        </p>
+                        <div className="prose-p:leading-relaxed whitespace-pre-wrap">
+                          <ReactMarkdown 
+                            remarkPlugins={[remarkMath]}
+                            rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
+                            components={safeMarkdownComponents}
+                          >
+                            {q.explanation}
+                          </ReactMarkdown>
+                        </div>
                       </div>
                     )}
                   </div>

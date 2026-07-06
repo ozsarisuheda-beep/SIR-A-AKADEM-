@@ -86,8 +86,7 @@ export default function StudentProgress() {
     return text
       .replace(/\*/g, '')
       .replace(/^[A-F]\s*[-.:\)\\]+\s*/gi, '')
-      .replace(/(?:[\s\u00A0]+|^)(?:Çözüm|Açıklama|Solution|Cevap Anahtarı|AÇIKLAMALI ÇÖZÜM|CEVAP|DOĞRU|Cevap)(?::|[\s\u00A0]|$).*/ius, '')
-      .replace(/(?:[\s\u00A0]+|^)(?:Cevap|Doğru|Ans|Correct|AÇIKLAMALI ÇÖZÜM)(?::|[\s\u00A0]|$)\s*[A-F](?!\w)/gius, '')
+      .replace(/(?:[\s\u00A0]+|^)(?:Çözüm\s*:|Açıklama\s*:|Solution\s*:|Cevap\s*Anahtarı|AÇIKLAMALI\s*ÇÖZÜM|DOĞRU\s*CEVAP\s*:?|Cevap\s*:|CEVAP\s*:|Doğru\s*Cevap\s*:)(?:[\s\u00A0]|$).*/ius, '')
       .trim();
   };
 
