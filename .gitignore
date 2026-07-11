@@ -4,7 +4,3 @@ coverage/
 *.log
 .env*
 !.env.example
-
-dist/
-build/
-firebase-applet-config.json

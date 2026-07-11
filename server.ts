@@ -292,7 +292,7 @@ async function startServer() {
       console.log(`[TRANSCRIPT] Attempting fetch for: ${cleanId}`);
 
       // Fetch YouTube Video Metadata via Official data API key
-      const ytApiKey = process.env.YOUTUBE_API_KEY;
+      const ytApiKey = process.env.YOUTUBE_API_KEY || "AIzaSyBUPyiEc6u50_TslrkLzgzeQj7hEVxeapc";
       let videoMetadata: { title: string; description: string; tags: string[] } | null = null;
       
       if (ytApiKey) {
@@ -1715,6 +1715,8 @@ CRITICAL INSTRUCTIONS:
         if (lowerPath.endsWith('.html')) {
           // HTML pages must never be cached at all (not even stored) to guarantee instant updates
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
           res.setHeader('Surrogate-Control', 'no-store');
         } else if (
           lowerPath.endsWith('sw.js') || 
@@ -1723,6 +1725,8 @@ CRITICAL INSTRUCTIONS:
         ) {
           // Service Worker & Web Manifest must be cached for offline capability, but with revalidation (no max-age, no no-store)
           res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
 
           // Explicitly set MIME types for critical PWA files to prevent browser rejection on specific devices (e.g. Xiaomi, older Androids)
           if (lowerPath.endsWith('.webmanifest') || lowerPath.includes('manifest')) {
@@ -1740,6 +1744,8 @@ CRITICAL INSTRUCTIONS:
     app.get('*', (req, res) => {
       // Ensure the catch-all index.html fallback is also never cached
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
