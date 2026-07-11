@@ -1674,6 +1674,20 @@ CRITICAL INSTRUCTIONS:
     }
   });
 
+  // Handle manifest fallback route to maximize PWA compatibility across both dev and prod environments
+  app.get(['/manifest.json', '/manifest.webmanifest'], (req, res, next) => {
+    if (process.env.NODE_ENV !== "production") {
+      return next();
+    } else {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      const distPath = path.join(process.cwd(), 'dist');
+      const filePath = req.path === '/manifest.json'
+        ? (fs.existsSync(path.join(distPath, 'manifest.json')) ? path.join(distPath, 'manifest.json') : path.join(distPath, 'manifest.webmanifest'))
+        : (fs.existsSync(path.join(distPath, 'manifest.webmanifest')) ? path.join(distPath, 'manifest.webmanifest') : path.join(distPath, 'manifest.json'));
+      res.sendFile(filePath);
+    }
+  });
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {

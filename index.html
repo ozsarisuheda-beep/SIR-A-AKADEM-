@@ -23,17 +23,24 @@
         // Dispatch custom event to notify React components in real time
         window.dispatchEvent(new CustomEvent('pwa-prompt-available', { detail: e }));
       });
-
+      
       // Aggressively register service worker as soon as possible to make the browser eligible for WebAPK installation
       if ('serviceWorker' in navigator && window.self === window.top) {
+        console.log('[SW Aggressive] Registering production Service Worker (/sw.js) first...');
         navigator.serviceWorker.register('/sw.js')
           .then((reg) => {
-            console.log('[SW Aggressive] Service Worker registered:', reg);
+            console.log('[SW Aggressive] Service Worker registered successfully:', reg);
             // Force an update check to ensure freshness
             reg.update().catch(err => console.log('[SW Aggressive] Update error:', err));
           })
           .catch((err) => {
-            console.warn('[SW Aggressive] Registration skipped/failed (expected in local dev mode):', err);
+            console.warn('[SW Aggressive] Registration for /sw.js failed, trying dev-sw.js fallback:', err);
+            navigator.serviceWorker.register('/dev-sw.js?dev-sw', { type: 'module' })
+              .then(reg => {
+                console.log('[SW Aggressive] Dev Service Worker registered as fallback:', reg);
+                reg.update().catch(e => {});
+              })
+              .catch(e => console.error('[SW Aggressive] Dev SW Fallback failed:', e));
           });
       }
     </script>
