@@ -292,7 +292,7 @@ async function startServer() {
       console.log(`[TRANSCRIPT] Attempting fetch for: ${cleanId}`);
 
       // Fetch YouTube Video Metadata via Official data API key
-      const ytApiKey = process.env.YOUTUBE_API_KEY || "AIzaSyBUPyiEc6u50_TslrkLzgzeQj7hEVxeapc";
+      const ytApiKey = process.env.YOUTUBE_API_KEY;
       let videoMetadata: { title: string; description: string; tags: string[] } | null = null;
       
       if (ytApiKey) {
