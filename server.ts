@@ -1676,16 +1676,53 @@ CRITICAL INSTRUCTIONS:
 
   // Handle manifest fallback route to maximize PWA compatibility across both dev and prod environments
   app.get(['/manifest.json', '/manifest.webmanifest'], (req, res, next) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    
     if (process.env.NODE_ENV !== "production") {
-      return next();
+      const publicPath = path.join(process.cwd(), 'public');
+      const filePath = req.path === '/manifest.json'
+        ? (fs.existsSync(path.join(publicPath, 'manifest.json')) ? path.join(publicPath, 'manifest.json') : path.join(publicPath, 'manifest.webmanifest'))
+        : (fs.existsSync(path.join(publicPath, 'manifest.webmanifest')) ? path.join(publicPath, 'manifest.webmanifest') : path.join(publicPath, 'manifest.json'));
+      if (fs.existsSync(filePath)) {
+        res.sendFile(filePath);
+      } else {
+        next();
+      }
     } else {
-      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
       const distPath = path.join(process.cwd(), 'dist');
       const filePath = req.path === '/manifest.json'
         ? (fs.existsSync(path.join(distPath, 'manifest.json')) ? path.join(distPath, 'manifest.json') : path.join(distPath, 'manifest.webmanifest'))
         : (fs.existsSync(path.join(distPath, 'manifest.webmanifest')) ? path.join(distPath, 'manifest.webmanifest') : path.join(distPath, 'manifest.json'));
-      res.sendFile(filePath);
+      if (fs.existsSync(filePath)) {
+        res.sendFile(filePath);
+      } else {
+        next();
+      }
+    }
+  });
+
+  // Serve a PWA-compatible sw.js in development to satisfy Chrome criteria and enable native WebAPK install
+  app.get('/sw.js', (req, res, next) => {
+    if (process.env.NODE_ENV !== "production") {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      res.send(`
+        // Simple Service Worker for Dev / PWA compatibility
+        const CACHE_NAME = 'sirca-dev-cache-v1';
+        self.addEventListener('install', (event) => {
+          self.skipWaiting();
+        });
+        self.addEventListener('activate', (event) => {
+          event.waitUntil(self.clients.claim());
+        });
+        self.addEventListener('fetch', (event) => {
+          // Pass-through fetch handler to satisfy Chrome PWA criteria
+          event.respondWith(fetch(event.request));
+        });
+      `);
+    } else {
+      next();
     }
   });
 
@@ -1734,9 +1771,12 @@ CRITICAL INSTRUCTIONS:
           } else if (lowerPath.endsWith('sw.js') || lowerPath.endsWith('registersw.js')) {
             res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
           }
-        } else {
+        } else if (filePath.includes('/assets/') || filePath.includes('\\assets\\')) {
           // Cache immutable hashed chunks aggressively (1 year)
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          // For unhashed root assets like PWA icons and favicons, use a short cache with revalidation to avoid browser cache lock-in
+          res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
         }
       }
     }));

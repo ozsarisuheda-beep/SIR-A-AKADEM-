@@ -35,8 +35,15 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
       });
       setActiveSessions(sessions);
 
-      const usersSnapshot = await getDocs(query(collection(db, 'users'), limit(500)));
-      setUsers(usersSnapshot.docs.map(doc => doc.data() as UserProfile));
+      const usersSnapshot = await getDocs(query(collection(db, 'users'), limit(3000)));
+      setUsers(usersSnapshot.docs.map(doc => {
+        const data = doc.data() as UserProfile;
+        return {
+          ...data,
+          displayName: data.displayName || 'İsimsiz Kullanıcı',
+          email: data.email || 'E-posta Yok'
+        };
+      }));
     } catch (error) {
       console.warn("Could not fetch users or sessions. Quota may be exceeded.", error);
     } finally {
@@ -278,10 +285,12 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
     }
   };
 
-  const filteredUsers = users.filter(u => 
-    u.displayName.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    u.email.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filteredUsers = users.filter(u => {
+    const name = u.displayName || 'İsimsiz Kullanıcı';
+    const email = u.email || 'E-posta Yok';
+    return name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+           email.toLowerCase().includes(searchTerm.toLowerCase());
+  });
 
   if (loading) return <div className="py-12 text-center text-neutral-400">Kullanıcılar yükleniyor...</div>;
 

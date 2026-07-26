@@ -6,6 +6,8 @@ import { QRCodeSVG } from 'qrcode.react';
 import { motion } from 'motion/react';
 
 import { getDeferredPrompt, clearDeferredPrompt } from '../main';
+import PWAInstallModal from './PWAInstallModal';
+import { triggerDirectInstall, getActivePromptEvent } from '../lib/force-install';
 
 interface NavbarProps {
   userProfile: UserProfile | null;
@@ -23,10 +25,19 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
   const [showQRModal, setShowQRModal] = useState(false);
+  const [showPWAInstallModal, setShowPWAInstallModal] = useState(false);
   const [shareUrlType, setShareUrlType] = useState<'netlify' | 'system'>('netlify');
   
   const netlifyUrl = 'https://sircaakademi.netlify.app/';
-  const systemUrl = typeof window !== 'undefined' ? window.location.origin : 'https://ais-pre-7huzxb2rixmjfnvr33ylio-500892340607.europe-west2.run.app';
+  const getSystemUrl = () => {
+    if (typeof window === 'undefined') return 'https://ais-pre-7huzxb2rixmjfnvr33ylio-500892340607.europe-west2.run.app';
+    const origin = window.location.origin;
+    if (origin.includes('ais-dev-')) {
+      return origin.replace('ais-dev-', 'ais-pre-');
+    }
+    return origin;
+  };
+  const systemUrl = getSystemUrl();
   const activeShareUrl = shareUrlType === 'netlify' ? netlifyUrl : systemUrl;
   const [installTab, setInstallTab] = useState<'inapp' | 'ios' | 'samsung' | 'android'>('android');
   const [isXiaomiDevice, setIsXiaomiDevice] = useState(false);
@@ -128,72 +139,35 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
     return getBrowserContext().isIos;
   };
 
-  const handleInstallClick = async () => {
+  const handleInstallClick = () => {
     const isIframe = typeof window !== 'undefined' && window.self !== window.top;
-    
     if (isIframe) {
-        // Direct auto-install opening without showing modal inside the iframe
-        const installUrl = new URL(systemUrl);
-        installUrl.searchParams.set('autoInstall', '1');
-        window.open(installUrl.toString(), '_blank', 'noopener,noreferrer');
-        return;
-    }
-
-    // 1. Priority: Try to get the native installation event directly first
-    let promptEvent = (window as any).deferredPWAInstallPrompt || getDeferredPrompt() as any || deferredPrompt;
-    
-    if (promptEvent && promptEvent.detail && typeof promptEvent.detail.prompt === 'function') {
-        promptEvent = promptEvent.detail;
-    }
-
-    if (promptEvent && typeof promptEvent.prompt === 'function') {
-      try {
-        await promptEvent.prompt();
-        const { outcome } = await promptEvent.userChoice;
-        if (outcome === 'accepted') {
-          clearDeferredPrompt();
-          setDeferredPrompt(null);
-          showToast('Sırça Akademi başarıyla indiriliyor ve kuruluyor!', 'success');
-        } else {
-          clearDeferredPrompt();
-          setDeferredPrompt(null);
-        }
-        return;
-      } catch (err: any) {
-        console.error('Install prompt error:', err);
-      }
-    }
-
-    // Fallback: If no prompt event is available
-    if (window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone === true) {
-      showToast('Sırça Akademi zaten telefonunuzda yüklü!', 'success');
+      // If running inside an iframe, open in a top-level tab to escape sandbox and auto-trigger install
+      const url = new URL(window.location.href);
+      url.searchParams.set('autoInstall', '1');
+      window.open(url.toString(), '_blank');
       return;
     }
+
+    const promptEvent = getActivePromptEvent();
     
-    showToast("Kurulum penceresi hazırlanıyor... Lütfen bekleyin.", "info");
-    
-    setTimeout(async () => {
-      let retryEvent = (window as any).deferredPWAInstallPrompt || getDeferredPrompt() as any || deferredPrompt;
-      if (retryEvent && retryEvent.detail && typeof retryEvent.detail.prompt === 'function') retryEvent = retryEvent.detail;
-      
-      if (retryEvent && typeof retryEvent.prompt === 'function') {
-        try {
-          await retryEvent.prompt();
-          const { outcome } = await retryEvent.userChoice;
-          if (outcome === 'accepted') {
-             clearDeferredPrompt();
-             setDeferredPrompt(null);
-          }
-        } catch(e) {}
-      } else {
-        const { isIos } = getBrowserContext();
-        if (isIos) {
-           showToast('iOS: Yüklemek için paylaş butonundan "Ana Ekrana Ekle"yi seçin.', 'info');
-        } else {
-           showToast('Tarayıcınız otomatik kurulumu engelliyor. Sağ üst menüden "Uygulamayı Yükle" veya "Ana Ekrana Ekle"yi seçin.', 'info');
+    if (promptEvent) {
+      // Direct Prompt Action (Rule 8): trigger it directly if available
+      triggerDirectInstall(
+        () => {
+          showToast('Sırça Akademi başarıyla indiriliyor ve kuruluyor!', 'success');
+        },
+        () => {
+          console.log('[Navbar PWA] Install prompt dismissed.');
+        },
+        () => {
+          setShowPWAInstallModal(true);
         }
-      }
-    }, 2000);
+      );
+    } else {
+      // Otherwise, open the helper modal
+      setShowPWAInstallModal(true);
+    }
   };
 
   useEffect(() => {
@@ -614,6 +588,14 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
           </div>
         </div>
       )}
+
+      <PWAInstallModal
+        isOpen={showPWAInstallModal}
+        onClose={() => setShowPWAInstallModal(false)}
+        onSuccess={() => {
+          showToast('Sırça Akademi başarıyla kuruluyor!', 'success');
+        }}
+      />
 
       {toast && (
         <motion.div

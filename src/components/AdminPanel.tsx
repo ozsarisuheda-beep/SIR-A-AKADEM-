@@ -507,9 +507,56 @@ export default function AdminPanel() {
   const [showCopyLessonModal, setShowCopyLessonModal] = useState(false);
   const [copyLessonSource, setCopyLessonSource] = useState<Lesson | null>(null);
   const [copyLessonTargetCourseId, setCopyLessonTargetCourseId] = useState<string>('');
+  const [copyLessonTargetLessonId, setCopyLessonTargetLessonId] = useState<string>('');
+  const [targetCourseLessons, setTargetCourseLessons] = useState<Lesson[]>([]);
+  const [isLoadingTargetLessons, setIsLoadingTargetLessons] = useState<boolean>(false);
   const [isCopyingLesson, setIsCopyingLesson] = useState(false);
   const [copyLessonProgressInfo, setCopyLessonProgressInfo] = useState('');
   const [isCopySync, setIsCopySync] = useState(true);
+
+  const getHierarchicalLessons = (lessonsList: Lesson[]) => {
+    const result: { lesson: Lesson; depth: number }[] = [];
+    const buildTree = (parentId: string | null, depth: number) => {
+      const levelLessons = lessonsList.filter(l => l.parentLessonId === parentId);
+      for (const lesson of levelLessons) {
+        result.push({ lesson, depth });
+        buildTree(lesson.id, depth + 1);
+      }
+    };
+    buildTree(null, 0);
+    return result;
+  };
+
+  useEffect(() => {
+    if (!copyLessonTargetCourseId) {
+      setTargetCourseLessons([]);
+      setCopyLessonTargetLessonId('');
+      return;
+    }
+    
+    let isMounted = true;
+    const loadTargetLessons = async () => {
+      setIsLoadingTargetLessons(true);
+      try {
+        const snap = await getDocs(collection(db, 'courses', copyLessonTargetCourseId, 'lessons'));
+        const fetched = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Lesson));
+        if (isMounted) {
+          setTargetCourseLessons(fetched.sort((a, b) => (a.order || 0) - (b.order || 0)));
+        }
+      } catch (err) {
+        console.error("Error loading target lessons:", err);
+      } finally {
+        if (isMounted) {
+          setIsLoadingTargetLessons(false);
+        }
+      }
+    };
+    
+    loadTargetLessons();
+    return () => {
+      isMounted = false;
+    };
+  }, [copyLessonTargetCourseId]);
 
   // KOTA KORUMA SYSTEM STATES (AI Dedektör Limit Safe)
   const [bulkAuditTotal, setBulkAuditTotal] = useState(0);
@@ -1569,7 +1616,7 @@ export default function AdminPanel() {
         }
     };
 
-      await copyLevel(copyLessonSource.id, null);
+      await copyLevel(copyLessonSource.id, copyLessonTargetLessonId || null);
       
       setCopyLessonProgressInfo('Başarıyla kopyalandı! Sistem güncelleniyor...');
       await updateContentVersion(`courses/${targetCourseId}/lessons`);
@@ -1580,6 +1627,7 @@ export default function AdminPanel() {
         setIsCopyingLesson(false);
         setCopyLessonSource(null);
         setCopyLessonTargetCourseId('');
+        setCopyLessonTargetLessonId('');
         if (targetCourseId === selectedCourse.id) {
           setLessons([...lessons]); // Trigger a refresh indirectly if needed
         }
@@ -5207,7 +5255,17 @@ export default function AdminPanel() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-xl font-black uppercase text-neutral-800">Dersi Kopyala</h3>
-                <button onClick={() => !isCopyingLesson && setShowCopyLessonModal(false)} className="p-2 hover:bg-neutral-100 rounded-full" disabled={isCopyingLesson}>
+                <button 
+                  onClick={() => { 
+                    if (!isCopyingLesson) { 
+                      setShowCopyLessonModal(false); 
+                      setCopyLessonTargetCourseId(''); 
+                      setCopyLessonTargetLessonId(''); 
+                    } 
+                  }} 
+                  className="p-2 hover:bg-neutral-100 rounded-full" 
+                  disabled={isCopyingLesson}
+                >
                   <XCircle className="w-6 h-6 text-neutral-400" />
                 </button>
               </div>
@@ -5272,7 +5330,7 @@ export default function AdminPanel() {
                       <select
                         value={copyLessonTargetCourseId}
                         onChange={(e) => setCopyLessonTargetCourseId(e.target.value)}
-                        className="w-full pl-12 pr-4 py-4 bg-neutral-50 border-none rounded-2xl focus:ring-2 focus:ring-orange-500 font-bold appearance-none cursor-pointer"
+                        className="w-full pl-12 pr-10 py-4 bg-neutral-50 border-none rounded-2xl focus:ring-2 focus:ring-orange-500 font-bold appearance-none cursor-pointer"
                       >
                         <option value="">Lütfen hedef ders seçin...</option>
                         {courses.map(c => (
@@ -5284,10 +5342,40 @@ export default function AdminPanel() {
                     </div>
                   </div>
 
+                  {copyLessonTargetCourseId && (
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold text-neutral-500 uppercase px-2">Hedef Konu / Alt Konu</label>
+                      <div className="relative">
+                        {isLoadingTargetLessons ? (
+                          <div className="w-full py-4 bg-neutral-50 rounded-2xl flex items-center justify-center text-xs text-neutral-400 font-bold border border-neutral-100">
+                            <Loader2 className="w-4 h-4 animate-spin mr-2 text-orange-500" /> Konular yükleniyor...
+                          </div>
+                        ) : (
+                          <select
+                            value={copyLessonTargetLessonId}
+                            onChange={(e) => setCopyLessonTargetLessonId(e.target.value)}
+                            className="w-full pl-12 pr-10 py-4 bg-neutral-50 border-none rounded-2xl focus:ring-2 focus:ring-orange-500 font-bold appearance-none cursor-pointer text-sm"
+                          >
+                            <option value="">Ana Konu (Kök Dizin olarak kopyala)</option>
+                            {getHierarchicalLessons(targetCourseLessons).map(({ lesson, depth }) => (
+                              <option key={lesson.id} value={lesson.id}>
+                                {'\u00A0'.repeat(depth * 3)}{depth > 0 ? '↳ ' : ''}{lesson.title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <Layers className="w-5 h-5 text-neutral-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        {!isLoadingTargetLessons && (
+                          <ChevronDown className="w-5 h-5 text-neutral-400 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex space-x-3 pt-4">
                     <button 
                       onClick={doCopyLesson}
-                      disabled={!copyLessonTargetCourseId}
+                      disabled={!copyLessonTargetCourseId || isLoadingTargetLessons}
                       className="flex-1 bg-gradient-to-r from-orange-500 to-amber-500 text-white py-4 rounded-2xl font-black uppercase tracking-widest hover:shadow-lg transition-all disabled:opacity-50 flex items-center justify-center"
                     >
                       <Copy className="w-5 h-5 mr-2" />

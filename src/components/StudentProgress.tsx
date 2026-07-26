@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { db, handleFirestoreError, OperationType, isQuotaExceeded } from '../firebase';
 import { collection, onSnapshot, query, orderBy, where, limit, getDocs } from 'firebase/firestore';
 import { UserProgress, UserActivity, UserTestResult, Question } from '../types';
-import { Users, Clock, Calendar, BarChart2, ChevronRight, ArrowLeft, CheckCircle, XCircle, BookOpen, HelpCircle, Sparkles, X } from 'lucide-react';
+import { Users, Clock, Calendar, BarChart2, ChevronRight, ArrowLeft, CheckCircle, XCircle, BookOpen, HelpCircle, Sparkles, X, Search } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
 
@@ -12,6 +12,7 @@ export default function StudentProgress() {
   const [activity, setActivity] = useState<UserActivity[]>([]);
   const [testResults, setTestResults] = useState<UserTestResult[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
   const [selectedTestWrongAnswers, setSelectedTestWrongAnswers] = useState<{ lessonTitle: string, questions: Question[] } | null>(null);
 
   const fetchWrongAnswers = async (userId: string, lessonId: string, lessonTitle: string, testId?: string) => {
@@ -38,9 +39,16 @@ export default function StudentProgress() {
     const fetchStudents = async () => {
       try {
         setLoading(true);
-        const q = query(collection(db, 'user_progress'), orderBy('lastAccessedAt', 'desc'), limit(100));
+        const q = query(collection(db, 'user_progress'), orderBy('lastAccessedAt', 'desc'), limit(3000));
         const snapshot = await getDocs(q);
-        setStudents(snapshot.docs.map(doc => doc.data() as UserProgress));
+        setStudents(snapshot.docs.map(doc => {
+          const data = doc.data() as UserProgress;
+          return {
+            ...data,
+            displayName: data.displayName || 'İsimsiz Kullanıcı',
+            email: data.email || 'E-posta Yok'
+          };
+        }));
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'user_progress');
       } finally {
@@ -297,10 +305,34 @@ export default function StudentProgress() {
     );
   }
 
+  const filteredStudents = students.filter(student => {
+    const name = student.displayName || 'İsimsiz Kullanıcı';
+    const email = student.email || 'E-posta Yok';
+    return name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+           email.toLowerCase().includes(searchTerm.toLowerCase());
+  });
+
   return (
     <div className="space-y-6">
+      {/* Search Bar */}
+      <div className="bg-white p-6 rounded-[2rem] border border-neutral-100 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h3 className="text-lg font-black tracking-tight text-neutral-900 uppercase">Öğrenci İlerlemeleri</h3>
+          <p className="text-xs text-neutral-500 font-bold">Kullanıcıların çalışma sürelerini ve son aktivitelerini görün.</p>
+        </div>
+        <div className="relative w-full md:w-80">
+          <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400" />
+          <input 
+            placeholder="Öğrenci ara..."
+            className="pl-11 pr-4 py-3 bg-neutral-50 rounded-xl border-none focus:ring-2 focus:ring-neutral-900 text-sm w-full"
+            value={searchTerm}
+            onChange={e => setSearchTerm(e.target.value)}
+          />
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {students.map(student => (
+        {filteredStudents.map(student => (
           <button 
             key={student.uid}
             onClick={() => setSelectedStudent(student)}
@@ -335,9 +367,9 @@ export default function StudentProgress() {
         ))}
       </div>
       
-      {students.length === 0 && !loading && (
+      {filteredStudents.length === 0 && !loading && (
         <div className="py-24 text-center text-neutral-400 bg-neutral-50 rounded-[3rem] border border-dashed border-neutral-200 text-[10px] font-black uppercase tracking-widest">
-          Henüz ilerleme kaydeden öğrenci bulunmuyor.
+          Aranan kriterlere uygun öğrenci bulunamadı.
         </div>
       )}
     </div>

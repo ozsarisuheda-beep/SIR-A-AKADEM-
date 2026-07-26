@@ -22,7 +22,9 @@ import WrongAnswers from './components/WrongAnswers';
 import KidsWorkshop from './components/KidsWorkshop';
 import VisualWorkshop from './components/VisualWorkshop';
 import VocabWorkshop from './components/VocabWorkshop';
+import PWAInstallModal from './components/PWAInstallModal';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { triggerDirectInstall, getActivePromptEvent } from './lib/force-install';
 
 export default function App() {
   return (
@@ -34,61 +36,8 @@ export default function App() {
 
 function AppContent() {
   const { theme, setThemeById, currentThemeId } = useTheme();
-  const [showAutoInstallOverlay, setShowAutoInstallOverlay] = useState(false);
-  const [isInstallReady, setIsInstallReady] = useState(false);
-  const [installTimeoutPassed, setInstallTimeoutPassed] = useState(false);
+  const [showPWAInstallModal, setShowPWAInstallModal] = useState(false);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.get('autoInstall') === '1') {
-        setShowAutoInstallOverlay(true);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!showAutoInstallOverlay) return;
-    let timerId: any;
-    let hasAttemptedAutoPrompt = false;
-    
-    const checkReady = async () => {
-       let promptEvent = (window as any).deferredPWAInstallPrompt || (window as any).getDeferredPrompt?.();
-       if (promptEvent && promptEvent.detail && typeof promptEvent.detail.prompt === 'function') {
-           promptEvent = promptEvent.detail;
-       }
-       if (promptEvent && typeof promptEvent.prompt === 'function') {
-           setIsInstallReady(true);
-           if (!hasAttemptedAutoPrompt) {
-               hasAttemptedAutoPrompt = true;
-               try {
-                   console.log('[AutoInstall] Attempting auto native install prompt...');
-                   await promptEvent.prompt();
-                   const { outcome } = await promptEvent.userChoice;
-                   if (outcome === 'accepted') {
-                      setShowAutoInstallOverlay(false);
-                   }
-               } catch (e) {
-                   console.warn('[AutoInstall] Auto prompt blocked by browser, waiting for manual click.', e);
-               }
-           }
-       }
-    };
-    checkReady();
-    window.addEventListener('pwa-prompt-available', checkReady);
-    const interval = setInterval(checkReady, 500);
-    
-    // Auto timeout if it doesn't get ready in 5 seconds
-    timerId = setTimeout(() => {
-       setInstallTimeoutPassed(true);
-    }, 5000);
-    
-    return () => {
-       window.removeEventListener('pwa-prompt-available', checkReady);
-       clearInterval(interval);
-       clearTimeout(timerId);
-    }
-  }, [showAutoInstallOverlay]);
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
@@ -630,55 +579,18 @@ function AppContent() {
     );
   }
 
+
+
   if (!user) {
     return <AuthScreen onLogin={handleLogin} />;
   }
 
-
-
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans">
-      {showAutoInstallOverlay && (
-        <div className="fixed inset-0 z-[9999] flex flex-col items-center justify-center p-6 bg-neutral-900/40 backdrop-blur-md animate-in fade-in duration-300">
-           <div className="bg-white p-8 rounded-[2rem] shadow-2xl max-w-sm w-full text-center space-y-6 animate-in zoom-in-95 duration-500 border border-neutral-100">
-              <div className="relative mx-auto w-24 h-24 flex items-center justify-center">
-                <div className="absolute inset-0 bg-orange-500/20 rounded-[22%] blur-xl animate-pulse" />
-                <img src="/pwa-192x192.png" className="relative w-20 h-20 rounded-[22%] shadow-lg border border-orange-100 object-cover" alt="Sırça Akademi" />
-              </div>
-              <div>
-                <h3 className="text-xl font-black text-neutral-900 leading-tight">Kuruluma Hazır</h3>
-                <p className="text-xs text-neutral-500 font-bold mt-2 leading-relaxed px-4">
-                  Sırça Akademi'yi ana ekranınıza yüklemek için aşağıdaki butona dokunun.
-                </p>
-              </div>
-              <button
-                onClick={async () => {
-                   const promptEvent = (window as any).deferredPWAInstallPrompt || (window as any).getDeferredPrompt?.();
-                   let ev = promptEvent;
-                   if (ev && ev.detail && typeof ev.detail.prompt === 'function') ev = ev.detail;
-                   
-                   if (ev && typeof ev.prompt === 'function') {
-                      try {
-                        await ev.prompt();
-                        const { outcome } = await ev.userChoice;
-                        if (outcome === 'accepted') {
-                           setShowAutoInstallOverlay(false);
-                        }
-                      } catch(e) {}
-                   } else {
-                      alert("Sırça Akademi zaten telefonunuzda yüklü olabilir veya tarayıcınız bu otomatik akışı henüz hazır hale getirmemiştir.\n\nEğer indirme akışını tekrar test etmek istiyorsanız:\n1. Telefonunuzdaki mevcut 'Sırça Akademi' uygulamasını (veya kısayolunu) tamamen silip kaldırın.\n2. Tarayıcınızı (Google Chrome) açıp sayfayı yenileyin.\n3. Tekrar 'Uygulamayı İndir' butonuna basın.\n\nAlternatif olarak, sağ üstteki üç noktadan (⋮) veya paylaş menüsünden 'Ana Ekrana Ekle' seçeneğiyle de dilediğiniz an manuel yükleme yapabilirsiniz.");
-                   }
-                }}
-                className="w-full py-4 rounded-2xl font-black text-sm uppercase tracking-widest transition-all flex items-center justify-center gap-2 bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-[0_8px_20px_rgba(249,115,22,0.3)] hover:scale-[1.02] active:scale-95 cursor-pointer"
-              >
-                <Download className="w-5 h-5 animate-bounce" /> ŞİMDİ YÜKLE
-              </button>
-              <button onClick={() => setShowAutoInstallOverlay(false)} className="text-[11px] font-bold text-neutral-400 hover:text-neutral-600 uppercase tracking-widest mt-4">
-                Kapat ve Tarayıcıda Devam Et
-              </button>
-           </div>
-        </div>
-      )}
+      <PWAInstallModal
+        isOpen={showPWAInstallModal}
+        onClose={() => setShowPWAInstallModal(false)}
+      />
       {/* Pull To Refresh Loader Visual Block */}
       {pullDistance > 0 && (
         <div 

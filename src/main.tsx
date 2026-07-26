@@ -96,22 +96,44 @@ try {
   console.warn("localStorage is not accessible due to security restrictions (e.g., cross-origin iframe).");
 }
 
+import { initializeForceInstall, getActivePromptEvent, clearActivePromptEvent } from './lib/force-install';
+
+// Initialize the force-install listeners early
+initializeForceInstall();
+
 // Auto-reload the page when a new service worker takes over (skipWaiting activates it)
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (refreshing) return;
+    
+    // Guard against rapid consecutive reloads (infinite loops)
+    const now = Date.now();
+    let lastReload = 0;
+    try {
+      const lastReloadStr = window.sessionStorage?.getItem('last_sw_reload');
+      lastReload = lastReloadStr ? parseInt(lastReloadStr, 10) : 0;
+    } catch (e) {}
+
+    if (now - lastReload < 10000) {
+      console.warn('[SW] Suppressed rapid consecutive reload to prevent infinite loop.');
+      return;
+    }
+
     // Only reload if we already have an active controller (means it's an update, not the initial loading)
     if (navigator.serviceWorker.controller) {
       refreshing = true;
       console.log('[SW] New version activated, reloading the application...');
+      try {
+        window.sessionStorage?.setItem('last_sw_reload', String(now));
+      } catch (e) {}
       window.location.reload();
     }
   });
 }
 
-export const getDeferredPrompt = () => (window as any).deferredPWAInstallPrompt;
-export const clearDeferredPrompt = () => { (window as any).deferredPWAInstallPrompt = null; };
+export const getDeferredPrompt = getActivePromptEvent;
+export const clearDeferredPrompt = clearActivePromptEvent;
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
