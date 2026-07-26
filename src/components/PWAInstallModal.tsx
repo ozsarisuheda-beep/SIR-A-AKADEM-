@@ -37,27 +37,51 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
       setActiveTab('general');
     }
 
-    // Check if native prompt is ready
-    const promptEvent = getActivePromptEvent();
-    setNativePromptAvailable(!!(promptEvent && typeof promptEvent.prompt === 'function'));
+    // Check if native prompt is ready and poll every 200ms
+    const checkPrompt = () => {
+      const promptEvent = getActivePromptEvent();
+      if (promptEvent && typeof promptEvent.prompt === 'function') {
+        setNativePromptAvailable(true);
+      }
+    };
+
+    checkPrompt();
+    const interval = setInterval(checkPrompt, 200);
 
     // If inside iframe or already standalone, guide might be needed immediately
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone === true;
     if (isStandalone) {
       setInstallStatus('success');
     }
+
+    return () => clearInterval(interval);
   }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handleNativeInstall = async () => {
     if (!isInstallApproved) return;
+    setInstallStatus('prompting');
+
+    let promptEvent = getActivePromptEvent();
     
-    const promptEvent = getActivePromptEvent();
+    // Poll for up to 2000ms if prompt not immediately ready
+    if (!promptEvent || typeof promptEvent.prompt !== 'function') {
+      let attempts = 0;
+      await new Promise<void>((resolve) => {
+        const check = setInterval(() => {
+          attempts++;
+          promptEvent = getActivePromptEvent();
+          if ((promptEvent && typeof promptEvent.prompt === 'function') || attempts >= 20) {
+            clearInterval(check);
+            resolve();
+          }
+        }, 100);
+      });
+    }
+
     if (promptEvent && typeof promptEvent.prompt === 'function') {
       try {
-        setInstallStatus('prompting');
-        // Let's invoke the prompt!
         await promptEvent.prompt();
         const { outcome } = await promptEvent.userChoice;
         
@@ -77,7 +101,7 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
         setShowGuideImmediately(true);
       }
     } else {
-      // Prompt not available, transition to guide immediately
+      // Prompt not available after polling, transition to guide
       setInstallStatus('failed');
       setShowGuideImmediately(true);
     }
@@ -129,6 +153,9 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
             <div className="flex items-center space-x-4 bg-neutral-50 p-4 rounded-2xl border border-neutral-100">
               <img 
                 src="/pwa-192x192.png" 
+                onError={(e) => {
+                  (e.target as HTMLImageElement).src = '/icon.svg';
+                }}
                 className="w-16 h-16 rounded-[22%] shadow-md border border-neutral-200/50 object-cover" 
                 alt="Sırça Akademi" 
               />
@@ -180,7 +207,7 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
             ) : (
               <>
                 {/* Native Prompt Trigger & Confirmation Form */}
-                {!showGuideImmediately && nativePromptAvailable && (
+                {!showGuideImmediately && (
                   <div className="space-y-4">
                     <div className="bg-amber-50 rounded-2xl border border-amber-100 p-4 space-y-3">
                       <div className="flex items-start space-x-3">
@@ -206,8 +233,17 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
                           : 'bg-neutral-100 text-neutral-400 cursor-not-allowed'
                       }`}
                     >
-                      <Download className="w-5 h-5" /> 
-                      {installStatus === 'prompting' ? 'LÜTFEN BEKLEYİN...' : 'KURULUMU ONAYLA VE BAŞLAT'}
+                      {installStatus === 'prompting' ? (
+                        <>
+                          <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                          <span>LÜTFEN BEKLEYİN...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="w-5 h-5" />
+                          <span>KURULUMU ONAYLA VE BAŞLAT</span>
+                        </>
+                      )}
                     </button>
 
                     <div className="text-center">
@@ -222,20 +258,18 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
                 )}
 
                 {/* Manual Visual Guide (Either force shown or toggle tab) */}
-                {(showGuideImmediately || !nativePromptAvailable) && (
+                {showGuideImmediately && (
                   <div className="space-y-4">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-black text-neutral-800 uppercase tracking-wider flex items-center">
                         <Info className="w-4 h-4 text-amber-500 mr-1.5" /> Manuel Kurulum Kılavuzu
                       </span>
-                      {nativePromptAvailable && (
-                        <button 
-                          onClick={() => setShowGuideImmediately(false)}
-                          className="text-[10px] text-amber-500 hover:underline font-bold uppercase tracking-wider cursor-pointer"
-                        >
-                          ← Otomatik Ekrana Dön
-                        </button>
-                      )}
+                      <button 
+                        onClick={() => setShowGuideImmediately(false)}
+                        className="text-[10px] text-amber-500 hover:underline font-bold uppercase tracking-wider cursor-pointer"
+                      >
+                        ← Otomatik Ekrana Dön
+                      </button>
                     </div>
 
                     <p className="text-xs text-neutral-500 leading-relaxed font-medium">

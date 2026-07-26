@@ -42,6 +42,7 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
   const [installTab, setInstallTab] = useState<'inapp' | 'ios' | 'samsung' | 'android'>('android');
   const [isXiaomiDevice, setIsXiaomiDevice] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [isPreparingInstall, setIsPreparingInstall] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
 
   const showToast = (message: string, type: 'success' | 'info' | 'error' = 'info') => {
@@ -139,7 +140,7 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
     return getBrowserContext().isIos;
   };
 
-  const handleInstallClick = () => {
+  const handleInstallClick = async () => {
     const isIframe = typeof window !== 'undefined' && window.self !== window.top;
     if (isIframe) {
       // If running inside an iframe, open in a top-level tab to escape sandbox and auto-trigger install
@@ -149,8 +150,29 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
       return;
     }
 
-    const promptEvent = getActivePromptEvent();
+    if (isPreparingInstall) return;
+
+    let promptEvent = getActivePromptEvent();
     
+    if (!promptEvent) {
+      // Poll for up to 3000ms in 100ms intervals (rule 11-13)
+      setIsPreparingInstall(true);
+      let attempts = 0;
+      const maxAttempts = 30; // 30 * 100ms = 3000ms
+
+      await new Promise<void>((resolve) => {
+        const checkInterval = setInterval(() => {
+          attempts++;
+          promptEvent = getActivePromptEvent();
+          if (promptEvent || attempts >= maxAttempts) {
+            clearInterval(checkInterval);
+            resolve();
+          }
+        }, 100);
+      });
+      setIsPreparingInstall(false);
+    }
+
     if (promptEvent) {
       // Direct Prompt Action (Rule 8): trigger it directly if available
       triggerDirectInstall(
@@ -501,11 +523,25 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
         <div className="md:hidden px-3 pb-2 block w-full mt-16 max-w-7xl mx-auto">
           <button
             onClick={handleInstallClick}
-            className="flex w-full items-center justify-center px-4 py-3 rounded-2xl bg-gradient-to-r from-orange-400 to-amber-500 hover:from-orange-500 hover:to-amber-600 text-white font-black text-xs uppercase tracking-widest transition-all shadow-md active:scale-95 group"
+            disabled={isPreparingInstall}
+            className={`flex w-full items-center justify-center px-4 py-3 rounded-2xl text-white font-black text-xs uppercase tracking-widest transition-all shadow-md active:scale-95 group ${
+              isPreparingInstall 
+                ? 'bg-amber-600 cursor-wait opacity-90' 
+                : 'bg-gradient-to-r from-orange-400 to-amber-500 hover:from-orange-500 hover:to-amber-600 cursor-pointer'
+            }`}
             title="Uygulamayı İndir"
           >
-            <Download className="w-4 h-4 mr-2 group-hover:-translate-y-1 transition-transform animate-bounce" />
-            <span>UYGULAMAYI İNDİR (ANA EKRANA EKLE)</span>
+            {isPreparingInstall ? (
+              <>
+                <div className="w-4 h-4 mr-2 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                <span>HAZIRLANIYOR...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4 mr-2 group-hover:-translate-y-1 transition-transform animate-bounce" />
+                <span>UYGULAMAYI İNDİR (ANA EKRANA EKLE)</span>
+              </>
+            )}
           </button>
         </div>
       )}
