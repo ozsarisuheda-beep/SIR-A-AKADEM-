@@ -1,18 +1,7 @@
 const fs = require('fs');
-let code = fs.readFileSync('src/components/Navbar.tsx', 'utf8');
-
-const target = `    // 2. If inside WhatsApp/Instagram/Facebook WebView (InApp), native installation is blocked
-    if (isInApp) {
-      setInstallTab('inapp');
-      setShowInstallModal(true);
-      return;
-    }`;
-
-const replacement = `    // 2. If inside WhatsApp/Instagram/Facebook WebView (InApp), native installation is blocked
-    if (isInApp) {
-      showToast('Uygulama içi tarayıcıda kurulum yapılamaz. Lütfen Chrome veya Safari ile açın.', 'error');
-      return;
-    }`;
-
-code = code.replace(target, replacement);
-fs.writeFileSync('src/components/Navbar.tsx', code);
+const content = fs.readFileSync('src/App.tsx', 'utf8');
+const newContent = content.replace(
+  /id: selectedLesson\.id,\n\s*title: selectedLesson\.title,\n\s*courseId: selectedLesson\.courseId\n\s*}\)\);/g,
+  'id: selectedLesson.id,\n            title: selectedLesson.title,\n            courseId: selectedLesson.courseId,\n            isShortcut: selectedLesson.isShortcut,\n            shortcutTo: selectedLesson.shortcutTo\n          }));'
+);
+fs.writeFileSync('src/App.tsx', newContent);

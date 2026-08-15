@@ -72,11 +72,25 @@ export async function fetchExistingCourseQuestions(courseId: string): Promise<an
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({
-    tabManager: persistentMultipleTabManager()
-  })
-}, firebaseConfig.firestoreDatabaseId);
+
+let firestoreDb: any;
+try {
+  firestoreDb = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager()
+    })
+  }, firebaseConfig.firestoreDatabaseId);
+} catch (e1) {
+  console.warn('[Firebase] initializeFirestore with persistentLocalCache failed, falling back to standard getFirestore:', e1);
+  try {
+    firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  } catch (e2) {
+    console.warn('[Firebase] getFirestore with databaseId failed, falling back to default getFirestore:', e2);
+    firestoreDb = getFirestore(app);
+  }
+}
+
+export const db = firestoreDb;
 export const googleProvider = new GoogleAuthProvider();
 
 export let isQuotaExceeded = false;

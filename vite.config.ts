@@ -26,9 +26,9 @@ export default defineConfig(({ mode }) => {
         manifest: {
           name: 'SIRÇA AKADEMİ',
           short_name: 'SırçaAkademi',
-          description: 'Sırça Akademi Eğitim Platformu',
-          theme_color: '#ffffff',
-          background_color: '#ffffff',
+          description: 'Sırça Akademi Eğitim Platformu - KPSS, PAEM, YDS ve Sınav Hazırlık',
+          theme_color: '#0b0f19',
+          background_color: '#0b0f19',
           start_url: '/',
           id: '/',
           scope: '/',
@@ -91,6 +91,8 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
+      target: ['es2018', 'chrome70', 'safari12'],
+      cssTarget: ['chrome70', 'safari12'],
       outDir: 'dist',
       sourcemap: false,
       chunkSizeWarningLimit: 1000,

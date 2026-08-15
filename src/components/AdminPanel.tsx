@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { db, handleFirestoreError, OperationType, isQuotaExceeded, updateContentVersion } from '../firebase';
-import { collection, onSnapshot, query, addDoc, deleteDoc, doc, updateDoc, setDoc, getDocs, writeBatch, limit, orderBy, where } from 'firebase/firestore';
+import { collection, onSnapshot, query, addDoc, deleteDoc, doc, updateDoc, setDoc, getDocs, getDoc, writeBatch, limit, orderBy, where } from 'firebase/firestore';
 import { Course, Lesson, Question, UserProfile, Test } from '../types';
 import { exportQuestionsToWord, exportQuestionsToPDF, printQuestions, handleBulkLessonExport, handleCompoundLessonExport } from '../lib/exportUtils';
 import { getAIStatus, fixOptionWithAI, fixQuestionTextWithAI, auditAndFixQuestionWithAI, generateAuditReport, bulkAuditAndFixQuestionsWithAI, getExamTopic, setGlobalRateLimiterApiTier } from '../services/geminiService';
@@ -1537,39 +1537,60 @@ export default function AdminPanel() {
         
         setCopyLessonProgressInfo(`Kopyalanıyor: ${origLesson.title}`);
         
+        const realSourceCourseId = (origLesson.isShortcut && origLesson.shortcutTo?.courseId) ? origLesson.shortcutTo.courseId : sourceCourseId;
+        const realSourceLessonId = (origLesson.isShortcut && origLesson.shortcutTo?.lessonId) ? origLesson.shortcutTo.lessonId : origLesson.id;
+
         const newLessonRef = doc(collection(db, 'courses', targetCourseId, 'lessons'));
         let lessonDataToSet;
         
         if (isCopySync) {
             lessonDataToSet = {
-               title: "🔗 " + origLesson.title,
+               title: origLesson.title.startsWith('🔗') ? origLesson.title : "🔗 " + origLesson.title,
                courseId: targetCourseId,
                parentLessonId: newParentId || null,
                order: origLesson.order || 0,
                isShortcut: true,
                isPublic: origLesson.isPublic !== undefined ? origLesson.isPublic : true,
                shortcutTo: {
-                   courseId: sourceCourseId,
-                   lessonId: origLesson.id
+                   courseId: realSourceCourseId,
+                   lessonId: realSourceLessonId
                }
             };
             await setDoc(newLessonRef, lessonDataToSet);
             return; // Senkron (kısayol) kopyalamada alt koleksiyonları DOLDURMUYORUZ. Tüm ağaç run-time'da çekiliyor!
         } else {
-            lessonDataToSet = { ...origLesson, courseId: targetCourseId, parentLessonId: newParentId || null };
+            let baseData = { ...origLesson };
+            if (origLesson.isShortcut) {
+              try {
+                const realDocSnap = await getDoc(doc(db, 'courses', realSourceCourseId, 'lessons', realSourceLessonId));
+                if (realDocSnap.exists()) {
+                  baseData = { ...realDocSnap.data(), title: origLesson.title.replace(/^🔗\s*/, '') } as Lesson;
+                }
+              } catch(e) {}
+            }
+            
+            lessonDataToSet = { ...baseData, courseId: targetCourseId, parentLessonId: newParentId || null };
             delete (lessonDataToSet as any).id;
+            delete (lessonDataToSet as any).isShortcut;
+            delete (lessonDataToSet as any).shortcutTo;
             await setDoc(newLessonRef, lessonDataToSet);
         }
         
-        const testsSnapshot = await getDocs(collection(db, 'courses', sourceCourseId, 'lessons', origLessonId, 'tests'));
+        const testsSnapshot = await getDocs(collection(db, 'courses', realSourceCourseId, 'lessons', realSourceLessonId, 'tests'));
         const testsData = testsSnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
         
-        const questionsSnapshot = await getDocs(collection(db, 'courses', sourceCourseId, 'lessons', origLessonId, 'questions'));
+        const questionsSnapshot = await getDocs(collection(db, 'courses', realSourceCourseId, 'lessons', realSourceLessonId, 'questions'));
         const questionsList = questionsSnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
 
         for (const origTest of testsData) {
            const newTestRef = doc(collection(db, 'courses', targetCourseId, 'lessons', newLessonRef.id, 'tests'));
-           const testDataToSet = { ...origTest, courseId: targetCourseId, lessonId: newLessonRef.id };
+           const testDataToSet = { 
+             ...origTest, 
+             courseId: targetCourseId, 
+             lessonId: newLessonRef.id,
+             isPublic: (origTest as any).isPublic !== undefined ? (origTest as any).isPublic : true,
+             isPersonal: false
+           };
            delete (testDataToSet as any).id;
            await setDoc(newTestRef, testDataToSet);
            
@@ -1610,7 +1631,13 @@ export default function AdminPanel() {
             if (opCount > 0) await batch.commit();
         }
         
-        const children = sourceLessonsData.filter(l => l.parentLessonId === origLessonId);
+        let children = sourceLessonsData.filter(l => l.parentLessonId === origLessonId);
+        if (children.length === 0 && origLesson.isShortcut && realSourceCourseId !== sourceCourseId) {
+          try {
+            const realChildrenSnap = await getDocs(query(collection(db, 'courses', realSourceCourseId, 'lessons'), where('parentLessonId', '==', realSourceLessonId)));
+            children = realChildrenSnap.docs.map(d => ({ id: d.id, ...d.data() } as Lesson));
+          } catch(e) {}
+        }
         for (const child of children) {
           await copyLevel(child.id, newLessonRef.id);
         }
@@ -1621,6 +1648,7 @@ export default function AdminPanel() {
       setCopyLessonProgressInfo('Başarıyla kopyalandı! Sistem güncelleniyor...');
       await updateContentVersion(`courses/${targetCourseId}/lessons`);
       await updateContentVersion(`courses/${targetCourseId}`);
+      await updateContentVersion('global_sync');
       
       setTimeout(() => {
         setShowCopyLessonModal(false);

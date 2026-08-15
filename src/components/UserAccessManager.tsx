@@ -4,6 +4,7 @@ import { collection, onSnapshot, query, doc, setDoc, deleteDoc, getDocs, orderBy
 import { Course, UserProfile } from '../types';
 import { Users, CheckCircle, XCircle, Shield, Search, ChevronRight, Monitor, LogOut, Sparkles, Mic, Puzzle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { TableVirtuoso } from 'react-virtuoso';
 
 interface UserAccessManagerProps {
   courses: Course[];
@@ -26,7 +27,11 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
     }
     setLoading(true);
     try {
-      const activeSessionsSnapshot = await getDocs(query(collection(db, 'active_sessions')));
+      const [activeSessionsSnapshot, usersSnapshot] = await Promise.all([
+        getDocs(query(collection(db, 'active_sessions'))),
+        getDocs(query(collection(db, 'users'), limit(3000)))
+      ]);
+
       const sessions = activeSessionsSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       sessions.sort((a: any, b: any) => {
         const timeA = a.lastActive?.toMillis?.() || 0;
@@ -35,7 +40,6 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
       });
       setActiveSessions(sessions);
 
-      const usersSnapshot = await getDocs(query(collection(db, 'users'), limit(3000)));
       setUsers(usersSnapshot.docs.map(doc => {
         const data = doc.data() as UserProfile;
         return {
@@ -292,90 +296,15 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
            email.toLowerCase().includes(searchTerm.toLowerCase());
   });
 
-  if (loading) return <div className="py-12 text-center text-neutral-400">Kullanıcılar yükleniyor...</div>;
+  if (loading) return (
+    <div className="space-y-8 animate-pulse">
+      <div className="bg-neutral-950 h-64 rounded-[2.5rem] border border-white/10 shadow-2xl"></div>
+      <div className="bg-white h-96 rounded-[2.5rem] border border-neutral-100 shadow-sm"></div>
+    </div>
+  );
 
   return (
     <div className="space-y-8">
-      {/* Active Sessions Section */}
-      <div className="bg-neutral-950 p-8 rounded-[2.5rem] border border-white/10 shadow-2xl overflow-hidden relative">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-blue-600/10 blur-3xl rounded-full -mr-32 -mt-32" />
-        
-        <div className="relative z-10 space-y-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-3">
-              <div className="w-12 h-12 bg-white/10 rounded-2xl flex items-center justify-center text-blue-400 border border-white/10">
-                <Monitor className="w-6 h-6" />
-              </div>
-              <div>
-                <h2 className="text-2xl font-bold text-white">Aktif Kullanıcılar</h2>
-                <p className="text-neutral-400 text-sm">Şu an derste olan ve çalışan kullanıcıları görün.</p>
-              </div>
-            </div>
-            <div className="flex items-center space-x-3">
-              <button 
-                onClick={fetchUsersAndSessions}
-                className="bg-white/10 hover:bg-white/20 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-2"
-                disabled={loading}
-              >
-                Yenile
-              </button>
-              <div className="bg-blue-600/20 text-blue-400 px-4 py-1.5 rounded-full text-xs font-black uppercase tracking-widest border border-blue-600/20">
-                {activeSessions.length} AKTİF
-              </div>
-            </div>
-          </div>
-
-          {activeSessions.length === 0 ? (
-            <div className="py-12 text-center text-neutral-500 bg-white/5 rounded-3xl border border-dashed border-white/10 text-[10px] font-black uppercase tracking-widest">
-              Şu an aktif kullanıcı bulunmuyor.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {activeSessions.map(session => {
-                const course = courses.find(c => c.id === session.courseId);
-                const lastActive = session.lastActive?.toDate?.();
-                const timeStr = lastActive ? lastActive.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '...';
-                
-                return (
-                  <div key={session.id} className="bg-white/5 p-5 rounded-3xl border border-white/10 flex items-center justify-between group hover:bg-white/10 transition-all">
-                    <div className="flex items-center space-x-3 overflow-hidden">
-                      <div className="w-10 h-10 bg-blue-600 rounded-full flex items-center justify-center text-white font-bold shrink-0">
-                        {session.displayName?.charAt(0) || '?'}
-                      </div>
-                      <div className="overflow-hidden">
-                        <p className="text-sm font-bold text-white truncate">{session.displayName}</p>
-                        <div className="flex flex-col">
-                          <p className="text-[10px] text-blue-400 uppercase tracking-tight truncate">
-                            {course?.title || 'Bilinmeyen Ders'}
-                          </p>
-                          {session.lessonTitle && (
-                            <p className="text-[9px] text-neutral-500 uppercase tracking-tight truncate">
-                              {session.lessonTitle}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex flex-col items-end space-y-2 shrink-0 ml-4">
-                      <div className="text-[9px] font-black text-neutral-500 uppercase tracking-widest">
-                        {timeStr}
-                      </div>
-                      <button 
-                        onClick={() => kickUser(session.id)}
-                        className="p-2.5 bg-red-600/20 text-red-400 rounded-xl hover:bg-red-600 hover:text-white transition-all opacity-0 group-hover:opacity-100"
-                        title="Dersten At"
-                      >
-                        <LogOut className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
       <div className="bg-white p-8 rounded-[2.5rem] border border-neutral-100 shadow-sm space-y-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center space-x-3">
@@ -399,10 +328,19 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
         </div>
       </div>
 
-      <div className="overflow-x-auto -mx-8 px-8">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-neutral-100">
+      
+      <div className="overflow-x-auto -mx-8 px-8 flex-1">
+        <TableVirtuoso
+          useWindowScroll
+          style={{ width: '100%', minWidth: '900px' }}
+          data={filteredUsers}
+          components={{
+            Table: ({ style, ...props }) => <table {...props} style={{ ...style, width: '100%', borderCollapse: 'collapse', textAlign: 'left' }} />,
+            TableHead: React.forwardRef((props, ref) => <thead {...props} ref={ref} />),
+            TableRow: (props) => <tr {...props} className="border-b border-neutral-50 hover:bg-neutral-50 transition-colors group" />,
+          }}
+          fixedHeaderContent={() => (
+            <tr className="border-b border-neutral-100 bg-white shadow-sm z-10 relative">
               <th className="py-4 font-bold text-xs uppercase tracking-widest text-neutral-400">Kullanıcı</th>
               <th className="py-4 px-2 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center">
                 <div className="flex flex-col items-center space-y-2">
@@ -438,10 +376,9 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
               ))}
               <th className="py-4 px-4 font-bold text-xs uppercase tracking-widest text-neutral-400 text-center">İşlemler</th>
             </tr>
-          </thead>
-          <tbody>
-            {filteredUsers.map(user => (
-              <tr key={user.uid} className="border-b border-neutral-50 hover:bg-neutral-50 transition-colors group">
+          )}
+          itemContent={(index, user) => (
+            <>
                 <td className="py-5 cursor-pointer" onClick={() => setSelectedUser(user)}>
                   <div className="flex items-center space-x-3">
                     <div className="w-10 h-10 bg-neutral-100 rounded-full flex items-center justify-center text-neutral-400 group-hover:bg-neutral-900 group-hover:text-white transition-colors">
@@ -562,13 +499,93 @@ export default function UserAccessManager({ courses }: UserAccessManagerProps) {
                     )}
                   </div>
                 </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+            </>
+          )}
+        />
       </div>
       </div>
 
+      {/* Active Sessions Section */}
+      <div className="bg-neutral-950 p-8 rounded-[2.5rem] border border-white/10 shadow-2xl overflow-hidden relative">
+        <div className="absolute top-0 right-0 w-64 h-64 bg-blue-600/10 blur-3xl rounded-full -mr-32 -mt-32" />
+        
+        <div className="relative z-10 space-y-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-3">
+              <div className="w-12 h-12 bg-white/10 rounded-2xl flex items-center justify-center text-blue-400 border border-white/10">
+                <Monitor className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-2xl font-bold text-white">Aktif Kullanıcılar</h2>
+                <p className="text-neutral-400 text-sm">Şu an derste olan ve çalışan kullanıcıları görün.</p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-3">
+              <button 
+                onClick={fetchUsersAndSessions}
+                className="bg-white/10 hover:bg-white/20 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-2"
+                disabled={loading}
+              >
+                Yenile
+              </button>
+              <div className="bg-blue-600/20 text-blue-400 px-4 py-1.5 rounded-full text-xs font-black uppercase tracking-widest border border-blue-600/20">
+                {activeSessions.length} AKTİF
+              </div>
+            </div>
+          </div>
+
+          {activeSessions.length === 0 ? (
+            <div className="py-12 text-center text-neutral-500 bg-white/5 rounded-3xl border border-dashed border-white/10 text-[10px] font-black uppercase tracking-widest">
+              Şu an aktif kullanıcı bulunmuyor.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {activeSessions.map(session => {
+                const course = courses.find(c => c.id === session.courseId);
+                const lastActive = session.lastActive?.toDate?.();
+                const timeStr = lastActive ? lastActive.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '...';
+                
+                return (
+                  <div key={session.id} className="bg-white/5 p-5 rounded-3xl border border-white/10 flex items-center justify-between group hover:bg-white/10 transition-all">
+                    <div className="flex items-center space-x-3 overflow-hidden">
+                      <div className="w-10 h-10 bg-blue-600 rounded-full flex items-center justify-center text-white font-bold shrink-0">
+                        {session.displayName?.charAt(0) || '?'}
+                      </div>
+                      <div className="overflow-hidden">
+                        <p className="text-sm font-bold text-white truncate">{session.displayName}</p>
+                        <div className="flex flex-col">
+                          <p className="text-[10px] text-blue-400 uppercase tracking-tight truncate">
+                            {course?.title || 'Bilinmeyen Ders'}
+                          </p>
+                          {session.lessonTitle && (
+                            <p className="text-[9px] text-neutral-500 uppercase tracking-tight truncate">
+                              {session.lessonTitle}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-end space-y-2 shrink-0 ml-4">
+                      <div className="text-[9px] font-black text-neutral-500 uppercase tracking-widest">
+                        {timeStr}
+                      </div>
+                      <button 
+                        onClick={() => kickUser(session.id)}
+                        className="p-2.5 bg-red-600/20 text-red-400 rounded-xl hover:bg-red-600 hover:text-white transition-all opacity-100 md:opacity-0 md:group-hover:opacity-100"
+                        title="Dersten At"
+                      >
+                        <LogOut className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      
       {/* Individual Access Modal */}
       <AnimatePresence>
         {selectedUser && (

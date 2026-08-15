@@ -83,6 +83,26 @@ service cloud.firestore {
     match /{path=**}/questions/{questionId} {
       allow read: if isAuthenticated();
     }
+
+    match /{path=**}/tests/{testId} {
+      allow read: if isAuthenticated();
+    }
+
+    match /{path=**}/lessons/{lessonId} {
+      allow read: if isAuthenticated();
+    }
+
+    match /{path=**}/vocabulary/{vocabId} {
+      allow read: if isAuthenticated();
+    }
+
+    match /{path=**}/flashcards/{cardId} {
+      allow read: if isAuthenticated();
+    }
+
+    match /{path=**}/mnemonics/{mnemonicId} {
+      allow read: if isAuthenticated();
+    }
     // ===============================================================
 
     // Rules
@@ -114,16 +134,16 @@ service cloud.firestore {
     }
 
     match /courses/{courseId} {
-      allow read: if isAuthenticated(); // Everyone can see courses, but access to lessons/questions is restricted
+      allow read: if isAuthenticated(); // Everyone can see courses and lessons
       allow write: if isAdmin();
       
       match /lessons/{lessonId} {
-        allow read: if hasAccess(courseId);
+        allow read: if isAuthenticated();
         allow write: if isAdmin();
         
         match /questions/{questionId} {
-          allow read: if hasAccess(courseId);
-          allow write: if isAdmin() || (isAuthenticated() && hasAccess(courseId) && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
+          allow read: if isAuthenticated();
+          allow write: if isAdmin() || (isAuthenticated() && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
 
           match /user_chats/{userId} {
             allow read: if isAdmin() || isOwner(userId);
@@ -138,24 +158,24 @@ service cloud.firestore {
         }
 
         match /vocabulary/{vocabId} {
-          allow read: if hasAccess(courseId);
-          allow create: if isAuthenticated() && hasAccess(courseId);
+          allow read: if isAuthenticated();
+          allow create: if isAuthenticated();
           allow update, delete: if isAdmin();
         }
 
         match /tests/{testId} {
-          allow read: if hasAccess(courseId);
-          allow write: if isAdmin() || (isAuthenticated() && hasAccess(courseId) && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
+          allow read: if isAuthenticated();
+          allow write: if isAdmin() || (isAuthenticated() && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
         }
 
         match /flashcards/{cardId} {
-          allow read: if hasAccess(courseId);
-          allow write: if isAdmin() || (isAuthenticated() && hasAccess(courseId) && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
+          allow read: if isAuthenticated();
+          allow write: if isAdmin() || (isAuthenticated() && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
         }
 
         match /mnemonics/{mnemonicId} {
-          allow read: if hasAccess(courseId);
-          allow write: if isAdmin() || (isAuthenticated() && hasAccess(courseId) && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
+          allow read: if isAuthenticated();
+          allow write: if isAdmin() || (isAuthenticated() && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
         }
       }
     }

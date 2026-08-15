@@ -1,9 +1,9 @@
 {
   "name": "SIRÇA AKADEMİ",
   "short_name": "SırçaAkademi",
-  "description": "Sırça Akademi Eğitim Platformu",
-  "theme_color": "#ffffff",
-  "background_color": "#ffffff",
+  "description": "Sırça Akademi Eğitim Platformu - KPSS, PAEM, YDS ve Sınav Hazırlık",
+  "theme_color": "#0b0f19",
+  "background_color": "#0b0f19",
   "start_url": "/",
   "id": "/",
   "scope": "/",

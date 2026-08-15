@@ -1,14 +1,14 @@
 <!doctype html>
-<html lang="en">
+<html lang="tr">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#0b0f19" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Sırça Akademi" />
     <meta name="application-name" content="Sırça Akademi" />
-    <meta name="msapplication-TileColor" content="#ffffff" />
+    <meta name="msapplication-TileColor" content="#0b0f19" />
     <meta name="mobile-web-app-capable" content="yes" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
@@ -16,13 +16,38 @@
     <link rel="apple-touch-icon" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="apple-touch-icon" sizes="512x512" href="/pwa-512x512.png" />
     <link rel="shortcut icon" type="image/png" href="/pwa-192x192.png" />
-    <title>SIRCA AKADEMI</title>
+    <title>SIRÇA AKADEMİ</title>
     <script>
+      // Global Polyfills for Older Android Devices (e.g. Samsung Galaxy A50 / Android 9-11 WebViews)
+      if (typeof globalThis === 'undefined') {
+        window.globalThis = window;
+      }
+      if (typeof window.structuredClone !== 'function') {
+        window.structuredClone = function(obj) {
+          if (obj === undefined) return undefined;
+          try {
+            return JSON.parse(JSON.stringify(obj));
+          } catch(e) {
+            return obj;
+          }
+        };
+      }
+      if (!Promise.allSettled) {
+        Promise.allSettled = function(promises) {
+          return Promise.all(promises.map(function(p) {
+            return Promise.resolve(p).then(function(value) {
+              return { status: 'fulfilled', value: value };
+            }, function(reason) {
+              return { status: 'rejected', reason: reason };
+            });
+          }));
+        };
+      }
+
       window.deferredPWAInstallPrompt = null;
-      window.addEventListener('beforeinstallprompt', (e) => {
+      window.addEventListener('beforeinstallprompt', function(e) {
         e.preventDefault();
         window.deferredPWAInstallPrompt = e;
-        // Dispatch custom event to notify React components in real time
         window.dispatchEvent(new CustomEvent('pwa-prompt-available', { detail: e }));
       });
       
@@ -30,22 +55,60 @@
       if ('serviceWorker' in navigator && window.self === window.top) {
         console.log('[SW Aggressive] Registering production Service Worker (/sw.js) first...');
         navigator.serviceWorker.register('/sw.js')
-          .then((reg) => {
+          .then(function(reg) {
             console.log('[SW Aggressive] Service Worker registered successfully:', reg);
-            // Force an update check to ensure freshness
-            reg.update().catch(err => console.log('[SW Aggressive] Update error:', err));
+            reg.update().catch(function(err) { console.log('[SW Aggressive] Update error:', err); });
           })
-          .catch((err) => {
+          .catch(function(err) {
             console.warn('[SW Aggressive] Registration for /sw.js failed, trying dev-sw.js fallback:', err);
             navigator.serviceWorker.register('/dev-sw.js?dev-sw', { type: 'module' })
-              .then(reg => {
+              .then(function(reg) {
                 console.log('[SW Aggressive] Dev Service Worker registered as fallback:', reg);
-                reg.update().catch(e => {});
+                reg.update().catch(function(e) {});
               })
-              .catch(e => console.error('[SW Aggressive] Dev SW Fallback failed:', e));
+              .catch(function(e) { console.error('[SW Aggressive] Dev SW Fallback failed:', e); });
           });
       }
     </script>
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background-color: #0b0f19;
+        color: #ffffff;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      }
+      #root:empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        background-color: #0b0f19;
+      }
+      #root:empty::before {
+        content: "";
+        width: 48px;
+        height: 48px;
+        border: 4px solid rgba(255, 255, 255, 0.1);
+        border-top-color: #3b82f6;
+        border-radius: 50%;
+        animation: sirca-spin 1s linear infinite;
+        margin-bottom: 16px;
+      }
+      #root:empty::after {
+        content: "SIRÇA AKADEMİ YÜKLENİYOR...";
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: 0.15em;
+        color: #94a3b8;
+      }
+      @keyframes sirca-spin {
+        to { transform: rotate(360deg); }
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

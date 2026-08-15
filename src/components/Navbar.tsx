@@ -144,7 +144,8 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
     const isIframe = typeof window !== 'undefined' && window.self !== window.top;
     if (isIframe) {
       // If running inside an iframe, open in a top-level tab to escape sandbox and auto-trigger install
-      const url = new URL(window.location.href);
+      const targetUrl = systemUrl || 'https://ais-pre-7huzxb2rixmjfnvr33ylio-500892340607.europe-west2.run.app';
+      const url = new URL(targetUrl);
       url.searchParams.set('autoInstall', '1');
       window.open(url.toString(), '_blank');
       return;

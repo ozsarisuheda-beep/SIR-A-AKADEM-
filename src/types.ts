@@ -60,6 +60,8 @@ export interface Test {
   slides?: any[];
   isBranchExam?: boolean;
   questions?: Question[];
+  isPublic?: boolean;
+  isPersonal?: boolean;
 }
 
 export interface Flashcard {
@@ -68,14 +70,19 @@ export interface Flashcard {
   back: string;
   isAI?: boolean;
   createdBy?: string;
+  isPublic?: boolean;
+  isPersonal?: boolean;
 }
 
 export interface Mnemonic {
   id: string;
   term: string;
+  explanation?: string;
   mnemonics: string;
   isAI?: boolean;
   createdBy?: string;
+  isPublic?: boolean;
+  isPersonal?: boolean;
 }
 
 export interface Question {

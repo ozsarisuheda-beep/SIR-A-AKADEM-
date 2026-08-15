@@ -714,126 +714,134 @@ const QuestionCard = React.memo(({
   }
 
   return (
-    <div className="bg-white p-4 md:p-8 md:rounded-3xl border-y md:border border-neutral-200 shadow-sm space-y-4">
+    <div className="bg-white p-4 md:p-8 md:rounded-3xl border-y md:border border-neutral-200 shadow-sm md:shadow-xl space-y-4 text-neutral-900 transition-colors">
       <div className="text-justify whitespace-pre-wrap">
-        <div className="flex items-center mb-2 space-x-2">
-          <span className={`${theme.bg} text-white px-3 py-1 rounded-lg font-black text-[10px] uppercase tracking-widest`}>Soru {globalIdx + 1}</span>
-          
-          <button 
-            onMouseDown={(e) => e.preventDefault()} // Prevent text selection from clearing
-            onClick={handlePlayPause}
-            className={`p-1.5 rounded-lg border ${speechState === 'playing' ? 'bg-blue-50 border-blue-200 text-blue-500' : speechState === 'paused' ? 'bg-yellow-50 border-yellow-200 text-yellow-600' : 'bg-neutral-50 border-neutral-200 text-neutral-400 hover:text-neutral-600'} transition-colors flex items-center justify-center shadow-sm`}
-            title={speechState === 'playing' ? "Duraklat" : speechState === 'paused' ? "Devam Et" : "Seçili Yerden veya Baştan Sesli Oku"}
-          >
-            {speechState === 'playing' ? <Pause className="w-4 h-4" /> : speechState === 'paused' ? <Play className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-          
-          {speechState !== 'idle' && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-neutral-100">
+          <div className="flex items-center space-x-2 flex-wrap gap-y-2">
+            <span className={`${theme.activeBg} ${theme.activeText} px-3.5 py-2.5 rounded-2xl font-black text-xs uppercase tracking-wider shadow-sm shrink-0`}>
+              SORU {globalIdx + 1}
+            </span>
+            
+            <div className="flex items-center space-x-1.5 shrink-0">
+              <button 
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handlePlayPause}
+                className={`p-2.5 rounded-2xl border ${speechState === 'playing' ? 'bg-blue-600 text-white border-blue-600' : speechState === 'paused' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'} transition-all shadow-sm active:scale-95`}
+                title={speechState === 'playing' ? "Duraklat" : speechState === 'paused' ? "Devam Et" : "Sesli Oku"}
+              >
+                {speechState === 'playing' ? <Pause className="w-4 h-4" /> : speechState === 'paused' ? <Play className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              
+              {speechState !== 'idle' && (
+                <button 
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleStop}
+                  className="p-2.5 rounded-2xl bg-rose-500/10 border border-rose-200 text-rose-500 hover:bg-rose-500 hover:text-white transition-all active:scale-90 shadow-sm"
+                  title="Duraklat/Kapat"
+                >
+                  <Square className="w-4 h-4" />
+                </button>
+              )}
+              
+              <button
+                onClick={handleRateChange}
+                className="px-3 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-200 hover:bg-slate-50 rounded-2xl text-xs font-black transition-all shadow-sm active:scale-95"
+                title="Okuma Hızı"
+              >
+                {playbackRate}x
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center space-x-2 overflow-x-auto no-scrollbar pt-1 sm:pt-0">
             <button 
               onMouseDown={(e) => e.preventDefault()}
-              onClick={handleStop}
-              className="p-1.5 rounded-lg border bg-red-50 border-red-200 text-red-500 hover:bg-red-100 transition-all duration-75 flex items-center justify-center shadow-sm active:scale-90"
-              title="Başa Dön / Kapat"
+              onClick={handleAiSpeech}
+              className={`px-4 py-2.5 rounded-2xl flex items-center space-x-2 transition-all shadow-md shrink-0 group border border-transparent ${
+                speechState === 'playing' && aiSourceRef.current
+                  ? 'bg-blue-700 text-white shadow-blue-500/40 scale-102 border-blue-400' 
+                  : 'bg-blue-600 text-white hover:bg-blue-500 active:scale-95'
+              }`}
+              style={{ backgroundColor: speechState === 'playing' && aiSourceRef.current ? '#1d4ed8' : '#2563eb', color: 'white' }}
+              title="Sırça AI Sesinden Dinle (Doğal Bayan Sesi)"
+              disabled={isAiSpeechLoading}
             >
-              <Square className="w-4 h-4" />
+              {isAiSpeechLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-white" />
+              ) : speechState === 'playing' && aiSourceRef.current ? (
+                <Square className="w-4 h-4 fill-current animate-pulse text-white" />
+              ) : (
+                <Sparkles className="w-4 h-4 text-white/90 group-hover:rotate-12 transition-transform" />
+              )}
+              <div className="flex flex-col items-start leading-none">
+                <span className="text-xs font-black uppercase tracking-wider">
+                  {speechState === 'playing' && aiSourceRef.current ? 'Durdur' : 'SIRÇA AI SESLİ OKU'}
+                </span>
+                <span className="text-[9px] font-bold text-white/80 mt-0.5">
+                  {isAiSpeechLoading ? 'Hazırlanıyor...' : 'Doğal Bayan Sesi'}
+                </span>
+              </div>
             </button>
-          )}
-          
-          <button
-            onClick={handleRateChange}
-            className="px-2 py-1 bg-neutral-50 border border-neutral-200 text-neutral-500 hover:text-neutral-700 rounded-lg text-[10px] font-bold transition-all duration-75 shadow-sm active:scale-90"
-            title="Okuma Hızı"
-          >
-            {playbackRate}x
-          </button>
 
-          {/* Sırça AI Sesli Okuma - Düzeltilmiş ve Parlatılmış */}
-          <button 
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleAiSpeech}
-                className={`px-4 py-2 rounded-xl border-2 flex items-center space-x-2 transition-all shadow-md group ${
-                  speechState === 'playing' && aiSourceRef.current
-                    ? 'bg-blue-600 border-blue-400 text-white shadow-blue-500/40 scale-105' 
-                    : 'bg-gradient-to-r from-blue-600 to-indigo-600 border-blue-500 text-white hover:brightness-110 active:scale-95'
-                }`}
-                title="Sırça AI Sesinden Dinle (Doğal Bayan Sesi)"
-                disabled={isAiSpeechLoading}
-              >
-            {isAiSpeechLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : speechState === 'playing' && aiSourceRef.current ? (
-              <Square className="w-4 h-4 fill-current animate-pulse" />
-            ) : (
-              <Sparkles className="w-4 h-4 animate-bounce" />
-            )}
-            <div className="flex flex-col items-start leading-none">
-              <span className="text-[10px] font-black uppercase tracking-wider">
-                {speechState === 'playing' && aiSourceRef.current ? 'Durdur' : 'Sırça AI Sesli Oku'}
-              </span>
-              <span className={`text-[8px] font-bold opacity-70 ${speechState === 'playing' && aiSourceRef.current ? 'text-white block' : 'text-blue-400'}`}>
-                {isAiSpeechLoading ? 'Hazırlanıyor...' : 'Doğal Bayan Sesi'}
-              </span>
-            </div>
-          </button>
-
-          {/* Soru Podcasti (Biri Soru, Biri Şıklar, Biri Açıklama) */}
-          <button 
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              if (activePodcastId === question.id) {
-                if (isPodcastPlaying) {
-                  onStopQuestionPodcast?.();
+            <button 
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (activePodcastId === question.id) {
+                  if (isPodcastPlaying) {
+                    onStopQuestionPodcast?.();
+                  } else {
+                    onPlayQuestionPodcast?.(question);
+                  }
                 } else {
                   onPlayQuestionPodcast?.(question);
                 }
-              } else {
-                onPlayQuestionPodcast?.(question);
-              }
-            }}
-            className={`px-4 py-2 rounded-xl border-2 flex items-center space-x-2 transition-all shadow-md group ${
-              activePodcastId === question.id && isPodcastPlaying
-                ? 'bg-purple-600 border-purple-400 text-white shadow-purple-500/40 scale-105' 
-                : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying))
-                ? 'bg-gradient-to-r from-indigo-700 via-indigo-600 to-emerald-600 border-indigo-500 text-white hover:scale-102 active:scale-95'
-                : (userProfile?.role !== 'admin')
-                ? 'bg-neutral-800/85 border-neutral-700/60 text-neutral-405 hover:bg-neutral-800 cursor-pointer active:scale-95'
-                : 'bg-gradient-to-r from-indigo-600 to-purple-600 border-indigo-500 text-white hover:brightness-110 active:scale-95'
-            }`}
-            title="Sorunun Karşılıklı Yapay Zeka Podcastini Dinle"
-            disabled={isPodcastGenerating && activePodcastId === question.id}
-          >
-            {isPodcastGenerating && activePodcastId === question.id ? (
-              <Loader2 className="w-4 h-4 animate-spin text-purple-200" />
-            ) : activePodcastId === question.id && isPodcastPlaying ? (
-              <Square className="w-4 h-4 fill-current animate-pulse text-purple-200" />
-            ) : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying)) ? (
-              <Volume2 className="w-4 h-4 text-emerald-300 animate-pulse" />
-            ) : (userProfile?.role !== 'admin') ? (
-              <Volume2 className="w-4 h-4 text-neutral-500 opacity-60" />
-            ) : (
-              <Volume2 className="w-4 h-4 text-indigo-300 animate-pulse" />
-            )}
-            <div className="flex flex-col items-start leading-none">
-              <span className="text-[10px] font-black uppercase tracking-wider">
-                {isPodcastGenerating && activePodcastId === question.id 
-                  ? 'Sentezleniyor...' 
-                  : activePodcastId === question.id && isPodcastPlaying 
-                  ? 'Podcast Durdur' 
+              }}
+              className={`px-4 py-2.5 rounded-2xl flex items-center space-x-2 transition-all shadow-md shrink-0 group relative border border-transparent ${
+                activePodcastId === question.id && isPodcastPlaying
+                  ? 'bg-purple-700 text-white shadow-purple-500/40 scale-102 border-purple-400' 
                   : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying))
-                  ? 'Podcasti Oynat' 
-                  : 'Soru Podcasti'}
+                  ? 'bg-gradient-to-r from-indigo-700 via-indigo-600 to-emerald-600 text-white hover:brightness-110 active:scale-95'
+                  : 'bg-purple-600 text-white hover:bg-purple-500 active:scale-95'
+              }`}
+              style={{ 
+                backgroundColor: (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying)) 
+                  ? undefined 
+                  : (activePodcastId === question.id && isPodcastPlaying ? '#7e22ce' : '#9333ea'),
+                color: 'white' 
+              }}
+              title="Sorunun Karşılıklı Yapay Zeka Podcastini Dinle"
+              disabled={isPodcastGenerating && activePodcastId === question.id}
+            >
+              <span className="absolute -top-2 -right-1 bg-red-500 text-white font-black text-[9px] px-1.5 py-0.5 rounded-full shadow-md animate-bounce">
+                YENİ
               </span>
-              <span className={`text-[8px] font-bold ${activePodcastId === question.id && isPodcastPlaying ? 'text-white' : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying)) ? 'text-emerald-200' : (userProfile?.role !== 'admin') ? 'text-neutral-500' : 'text-indigo-200'}`}>
-                {isPodcastGenerating && activePodcastId === question.id 
-                  ? 'Senaryo Üretiliyor...' 
-                  : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying))
-                  ? 'Hazır • Deniz & Mert' 
-                  : (userProfile?.role !== 'admin') 
-                  ? 'Yönetici Hazırlar' 
-                  : 'Deniz & Mert Hoca'}
-              </span>
-            </div>
-          </button>
+              {isPodcastGenerating && activePodcastId === question.id ? (
+                <Loader2 className="w-4 h-4 animate-spin text-purple-200" />
+              ) : activePodcastId === question.id && isPodcastPlaying ? (
+                <Square className="w-4 h-4 fill-current animate-pulse text-purple-200" />
+              ) : (
+                <Volume2 className="w-4 h-4 text-purple-200 group-hover:scale-110 transition-transform" />
+              )}
+              <div className="flex flex-col items-start leading-none">
+                <span className="text-xs font-black uppercase tracking-wider">
+                  {isPodcastGenerating && activePodcastId === question.id 
+                    ? 'Sentezleniyor...' 
+                    : activePodcastId === question.id && isPodcastPlaying 
+                    ? 'Podcast Durdur' 
+                    : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying))
+                    ? 'Podcasti Oynat' 
+                    : 'SORU PODCASTİ'}
+                </span>
+                <span className="text-[9px] font-bold text-purple-100/90 mt-0.5">
+                  {isPodcastGenerating && activePodcastId === question.id 
+                    ? 'Senaryo Üretiliyor...' 
+                    : (questionPodcastExists || (activePodcastId === question.id && isPodcastPlaying))
+                    ? 'Hazır • Deniz & Mert' 
+                    : 'Deniz & Mert Hoca'}
+                </span>
+              </div>
+            </button>
+          </div>
         </div>
         <div className="prose prose-neutral max-w-none prose-p:leading-relaxed prose-p:text-neutral-800 prose-p:text-sm md:prose-p:text-lg prose-strong:text-neutral-900">
           <ReactMarkdown 
@@ -940,33 +948,29 @@ const QuestionCard = React.memo(({
              <button 
               onClick={toggleLocalAI}
               title={localShowAI ? 'Analizi Gizle' : 'Analizi Göster'}
-              className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg transition-all active:scale-95 border ${
-                localShowAI 
-                ? 'bg-blue-50 text-blue-700 border-blue-100 shadow-sm' 
-                : 'bg-neutral-50 text-neutral-500 border-neutral-100 hover:bg-neutral-100'
-              }`}
+              className="flex items-center space-x-2 px-4 py-2 bg-white border border-slate-200 text-[#2563eb] hover:bg-slate-50 rounded-2xl transition-all active:scale-95 shadow-sm"
             >
-              {localShowAI ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              <span className="text-[10px] font-bold uppercase tracking-wider">
-                {localShowAI ? 'Analizi Gizle' : 'Analizi Göster'}
+              {localShowAI ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+              <span className="text-xs font-bold uppercase tracking-wider">
+                {localShowAI ? 'ANALİZİ GİZLE' : 'ANALİZİ GÖSTER'}
               </span>
             </button>
           </div>
 
           {localShowAI && (
             <div className="space-y-4">
-              <div className={`p-6 bg-white rounded-[2.5rem] border-2 ${theme.border} space-y-3 overflow-hidden shadow-xl shadow-blue-500/5 relative`}>
+              <div className="p-6 bg-white rounded-[2.5rem] border-2 border-[#2563eb] space-y-3 overflow-hidden shadow-xl relative">
                 <div className="absolute top-0 right-0 p-4 opacity-[0.03] scale-[2] rotate-12 pointer-events-none">
                   <Bot className="w-16 h-16" />
                 </div>
                 
                 <div className="flex items-center justify-between mb-2 relative z-10">
-                  <div className={`flex items-center space-x-2 ${theme.text} font-black text-[10px] uppercase tracking-widest`}>
+                  <div className="flex items-center space-x-2 text-[#2563eb] font-black text-xs uppercase tracking-wider">
                     <Sparkles className="w-4 h-4" />
                     <span>ÇÖZÜM AÇIKLAMASI</span>
                   </div>
-                  <div className="text-[10px] font-black px-3 py-1 bg-neutral-100 text-neutral-500 rounded-full flex items-center space-x-1 border border-neutral-200">
-                    <div className="w-1.5 h-1.5 bg-blue-400 rounded-full animate-pulse" />
+                  <div className="text-[10px] font-bold px-3 py-1 bg-slate-100 text-slate-600 rounded-full flex items-center space-x-1.5 border border-slate-200">
+                    <div className="w-2 h-2 bg-[#2563eb] rounded-full animate-pulse" />
                     <span>MODEL: {currentModelName}</span>
                   </div>
                 </div>
@@ -1016,32 +1020,35 @@ const QuestionCard = React.memo(({
           )}
 
           <div className="flex items-center justify-between px-2">
-            <div className="flex items-center space-x-2">
-              {userAnswer !== undefined && userAnswer !== question.correctAnswer && (
+            <div className="flex items-center space-x-2.5 flex-wrap gap-y-2">
+              {userAnswer !== undefined && (
                 <button 
                   onClick={() => onResetAnswer(globalIdx)}
-                  className="flex items-center space-x-2 px-4 py-2 bg-neutral-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-neutral-800 transition-all duration-75 shadow-lg active:scale-90"
+                  className="flex items-center space-x-2 px-5 py-3 !bg-neutral-900 hover:!bg-black !text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg active:scale-95 transition-all border border-transparent"
+                  style={{ backgroundColor: '#171717', color: '#ffffff' }}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Tekrar Çöz</span>
+                  <RotateCcw className="w-4 h-4" />
+                  <span>TEKRAR ÇÖZ</span>
                 </button>
               )}
               
               <button 
                 onClick={() => onAskSirca(question)}
-                className={`flex items-center space-x-2 px-5 py-2.5 ${hasAiAccess ? 'bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-xl shadow-blue-500/30 ring-2 ring-white/20' : 'bg-neutral-100 text-neutral-400 border border-neutral-200'} rounded-xl font-black text-[11px] uppercase tracking-widest hover:opacity-100 hover:scale-[1.03] transition-all duration-75 active:scale-95 shadow-lg group`}
+                className={`flex items-center space-x-2 px-5 py-3 ${hasAiAccess ? '!bg-blue-600 hover:!bg-blue-700 !text-white shadow-lg shadow-blue-500/20' : '!bg-neutral-100 !text-neutral-400 border border-neutral-200'} rounded-2xl font-black text-xs uppercase tracking-wider hover:scale-[1.02] transition-all duration-75 active:scale-95 group border border-transparent`}
+                style={{ backgroundColor: hasAiAccess ? '#2563eb' : '#f5f5f5', color: hasAiAccess ? '#ffffff' : '#a3a3a3' }}
               >
-                <Sparkles className={`w-4 h-4 ${hasAiAccess ? 'animate-pulse' : ''}`} />
+                <Sparkles className={`w-4 h-4 ${hasAiAccess ? 'animate-pulse text-blue-200' : ''}`} />
                 <span>{hasAiAccess ? 'SIRÇA AI' : '(SIRÇA AI KAPALI)'}</span>
               </button>
 
               {hasLiveAudioAccess && (
                 <button 
                   onClick={() => onLiveSession(question)}
-                  className="flex items-center space-x-2 px-4 py-2 bg-emerald-600 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-500/20 active:scale-90"
+                  className="flex items-center space-x-2 px-5 py-3 !bg-emerald-600 hover:!bg-emerald-700 !text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-all shadow-lg shadow-emerald-500/20 active:scale-95 border border-transparent"
                   title="Sırça AI ile Canlı Sesli Görüşme Başlat"
+                  style={{ backgroundColor: '#059669', color: '#ffffff' }}
                 >
-                  <Phone className="w-3.5 h-3.5" />
+                  <Phone className="w-4 h-4 text-emerald-100" />
                   <span>SESLİ DİALOG</span>
                 </button>
               )}
@@ -1050,11 +1057,10 @@ const QuestionCard = React.memo(({
             {canEditQuestion && onDeleteQuestion && question.id && (
               <button
                 onClick={() => onDeleteQuestion(question.id!)}
-                className="flex items-center space-x-2 px-3 py-2 bg-rose-100 text-rose-600 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-rose-600 hover:text-white transition-all shadow-sm active:scale-90 ml-4"
+                className="flex items-center justify-center p-3 bg-rose-100 text-rose-600 rounded-2xl hover:bg-rose-600 hover:text-white transition-all shadow-sm active:scale-90 ml-auto"
                 title="Soruyu Sil"
               >
                 <Trash2 className="w-4 h-4" />
-                <span className="hidden sm:inline">SİL</span>
               </button>
             )}
           </div>
@@ -2039,18 +2045,18 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     
     return (
       <div className="w-full max-w-4xl mx-auto px-4 pt-4 mb-4">
-        <div className="bg-gradient-to-r from-indigo-900/90 via-purple-900/95 to-indigo-950/90 border border-indigo-800/40 rounded-[2.5rem] p-6 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-4 text-white relative overflow-hidden backdrop-blur-md">
+        <div className="bg-gradient-to-r from-indigo-900 via-purple-900 to-indigo-950 border border-indigo-800/40 rounded-[2.5rem] p-6 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-4 text-white relative overflow-hidden">
           {/* Sparkles / Ambient glows */}
           <div className="absolute top-0 right-0 p-4 opacity-[0.05] scale-[2.5] rotate-12 pointer-events-none text-purple-400">
             <Sparkles className="w-16 h-16 animate-pulse" />
           </div>
           
           <div className="flex items-center gap-4 text-left">
-            <div className={`w-14 h-14 rounded-[1.5rem] ${isThisPlaying ? 'bg-purple-600 animate-spin-slow' : 'bg-indigo-950'} border border-indigo-700/50 flex items-center justify-center text-indigo-300 shrink-0 shadow-lg`}>
+            <div className={`w-14 h-14 rounded-2xl ${isThisPlaying ? 'bg-purple-600 animate-spin-slow' : 'bg-indigo-950'} border border-indigo-700/50 flex items-center justify-center text-indigo-300 shrink-0 shadow-lg`}>
               <Volume2 className={isThisPlaying ? "animate-pulse" : ""} size={24} />
             </div>
             <div>
-              <h3 className="font-extrabold text-base tracking-tight flex items-center gap-2">
+              <h3 className="font-black text-base tracking-tight flex items-center gap-2">
                 <span>🎧 Bölüm {activeTab + 1} Yapay Zeka Podcasti</span>
                 <span className="text-[10px] bg-purple-950 border border-purple-800/60 text-purple-300 px-2.5 py-0.5 rounded-full font-bold">SırçaLM</span>
                 {chapterPodcastExists && (
@@ -2082,7 +2088,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
           <button
             onClick={handlePlayChapterPodcast}
             disabled={(isPodcastGenerating && activePodcastId === chapterKey) || (!isAdmin && !chapterPodcastExists)}
-            className={`w-full sm:w-auto px-6 py-3.5 rounded-[1.25rem] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 border-2 transition-all shadow-lg select-none active:scale-95 shrink-0 ${
+            className={`w-full sm:w-auto px-6 py-3.5 rounded-full font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 border-2 transition-all shadow-lg select-none active:scale-95 shrink-0 ${
               isThisPlaying 
                 ? 'bg-purple-600 border-purple-400 text-white shadow-purple-500/20 scale-103' 
                 : chapterPodcastExists
@@ -2837,56 +2843,56 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
       {/* sticky header container */}
       <div ref={headerRef} className="fixed top-0 left-0 w-full z-[125] shadow-xl transition-all duration-300 ease-out">
         {/* Brand Bar (Dynamic Color) */}
-          {/* Brand Bar (Dynamic Color) */}
-        <div className={`brand-bar transition-all duration-300 ${theme.bg} text-white overflow-hidden select-none px-4 flex items-center py-3 md:py-4 h-16 md:h-24`}>
+        <div className={`brand-bar transition-all duration-300 ${theme.bg} text-white overflow-hidden select-none px-4 flex items-center py-3 md:py-4 h-16 md:h-20`}>
           {/* Back Button */}
           <button 
             onClick={handleClose}
-            className="bg-white/10 hover:bg-white/20 text-white p-1.5 md:p-2 rounded-xl transition-all duration-75 flex items-center space-x-1 z-20 active:scale-90"
+            className="bg-white/20 hover:bg-white/30 text-white p-2.5 rounded-full transition-all duration-75 flex items-center justify-center z-20 active:scale-90 shadow-sm"
+            title="Geri Dön"
           >
-            <ArrowLeft className="w-4 h-4 md:w-5 md:h-5" />
-            <span className="hidden sm:inline font-black text-[10px] md:text-xs uppercase">GERİ</span>
+            <ArrowLeft className="w-5 h-5" />
           </button>
 
           {/* Centered Brand Title */}
-          <div className="flex-1 flex flex-col items-center text-center px-1">
-            <h1 className="text-[12px] md:text-[22px] font-black tracking-tighter leading-none uppercase">
+          <div className="flex-1 flex flex-col items-center text-center px-2">
+            <h1 className="text-xs md:text-xl font-black tracking-tight leading-none uppercase">
               KOMİSERİM PAEMİSYON YOUTUBE
             </h1>
-            <p className="text-[10px] md:text-[16px] font-black tracking-tighter uppercase mt-1 opacity-90">
+            <p className="text-[10px] md:text-xs font-bold tracking-tight uppercase mt-0.5 opacity-90">
               (SIRÇA AKADEMİ)
             </p>
           </div>
 
-          <div className="flex items-center space-x-1 z-20">
-
-
-
+          <div className="flex items-center space-x-1.5 z-20">
             {/* Pencil (Drawing) Toggle */}
             <button 
               onClick={() => setIsDrawingMode(!isDrawingMode)}
-              className={`bg-white/10 hover:bg-white/20 text-white p-1.5 rounded-md transition-all active:scale-95 ${
-                isDrawingMode ? 'bg-white/40' : ''
+              className={`p-2.5 rounded-full transition-all active:scale-95 shadow-sm ${
+                isDrawingMode ? `bg-white ${theme.activeText}` : 'bg-white/20 hover:bg-white/30 text-white'
               }`}
+              title="Çizim Modu"
             >
-              <Pencil className="w-3 h-3 md:w-4 md:h-4" />
+              <Pencil className={`w-4 h-4 ${theme.id === 'gs' ? 'text-red-600' : ''}`} />
             </button>
 
             {/* Color Picker Toggle */}
             <button 
               onClick={() => setShowColorPicker(!showColorPicker)}
-              className="bg-white/10 hover:bg-white/20 text-white p-1.5 rounded-md transition-all active:scale-95"
+              className="bg-white/20 hover:bg-white/30 text-white p-2.5 rounded-full transition-all active:scale-95 shadow-sm"
+              title="Renk Teması"
             >
-              <Palette className="w-3 h-3 md:w-4 md:h-4" />
+              <Palette className="w-4 h-4" />
             </button>
 
             {/* AI Visibility Toggle */}
             <button 
               onClick={() => setShowAIContent(!showAIContent)}
-              className={`bg-blue-500/40 hover:bg-blue-500/60 text-white p-1.5 rounded-md transition-all active:scale-95 flex items-center space-x-1 shadow-lg ${!showAIContent ? 'bg-white/40 shadow-inner' : 'ring-1 ring-white/30'}`}
+              className={`p-2.5 rounded-full transition-all active:scale-95 shadow-sm ${
+                !showAIContent ? `bg-white ${theme.text}` : 'bg-white/20 hover:bg-white/30 text-white'
+              }`}
               title={showAIContent ? "AI Açıklamaları Gizle" : "AI Açıklamaları Göster"}
             >
-              {showAIContent ? <Eye className="w-3 h-3 md:w-4 md:h-4" /> : <EyeOff className="w-3 h-3 md:w-4 md:h-4 text-white/70" />}
+              {showAIContent ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
             </button>
 
             {/* Vocabulary Toggle Button */}
@@ -2901,26 +2907,24 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                 });
                 setTimeout(() => setCelebration(prev => ({ ...prev, visible: false })), 2000);
               }}
-              className={`p-1.5 rounded-md transition-all active:scale-95 flex items-center space-x-1 shadow-lg ${
+              className={`p-2.5 rounded-full transition-all active:scale-95 flex items-center space-x-1 shadow-sm ${
                 vocabConsent === 'accepted' 
-                  ? 'bg-emerald-600/60 hover:bg-emerald-600 text-white ring-1 ring-white/30' 
-                  : 'bg-white/10 hover:bg-white/20 text-white shadow-inner'
+                  ? `${theme.bg} text-white` 
+                  : 'bg-white/20 hover:bg-white/30 text-white'
               }`}
               title={vocabConsent === 'accepted' ? "Kelime Kartlarını Devre Dışı Bırak" : "Kelime Kartlarını Aktif Et"}
             >
-              <Languages className="w-3 h-3 md:w-4 md:h-4" />
-              <span className="hidden sm:inline text-[8px] font-black uppercase">Kartlar: {vocabConsent === 'accepted' ? 'Açık' : 'Kapalı'}</span>
+              <Languages className="w-4 h-4" />
             </button>
 
             {/* Live Audio Toggle */}
             {hasLiveAudioAccess && (
               <button 
                 onClick={() => setShowLiveAudio(true)}
-                className="bg-blue-500 hover:bg-blue-400 text-white p-1.5 rounded-md transition-all active:scale-95 flex items-center space-x-1 shadow-lg shadow-blue-900/20"
+                className="bg-white/20 hover:bg-white/30 text-white p-2.5 rounded-full transition-all active:scale-95 flex items-center space-x-1 shadow-sm"
                 title="Sırça Canlı Sesli Sohbet"
               >
-                <Phone className="w-3 h-3 md:w-4 md:h-4" />
-                <span className="hidden sm:inline text-[8px] font-black uppercase">Canlı</span>
+                <Phone className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -2979,10 +2983,10 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
         </div>
 
         {/* Navigation Bar (Tabs) */}
-        <div ref={tabsRef} className={`nav-bar transition-all duration-300 ${theme.bg} flex items-center relative h-12 md:h-16 overflow-hidden`}>
+        <div ref={tabsRef} className={`nav-bar transition-all duration-300 ${theme.bg} flex items-center relative h-14 md:h-16 overflow-hidden px-2`}>
           <div 
             ref={tabsScrollRef}
-            className="flex-1 overflow-x-auto no-scrollbar flex items-center space-x-1.5 py-2 px-4 scroll-smooth"
+            className="flex-1 overflow-x-auto no-scrollbar flex items-center space-x-2 py-2 px-3 scroll-smooth"
           >
             {tabs.map(tab => (
               <button
@@ -2994,37 +2998,46 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                   setShowWrongOnly(false);
                   scrollToTabs();
                 }}
-                className={`px-4 py-1.5 rounded-full font-black text-[10px] md:text-[12px] whitespace-nowrap transition-all duration-75 border-2 active:scale-95 flex-shrink-0 ${
+                className={`px-5 py-2 rounded-full font-black text-xs md:text-sm whitespace-nowrap transition-all duration-150 active:scale-95 flex-shrink-0 ${
                   activeTab === tab.id && viewMode === 'paginated'
-                    ? `bg-white ${theme.text} border-white shadow-xl scale-105` 
-                    : 'bg-black/10 border-transparent text-white/80 hover:bg-black/20'
+                    ? (theme.id === 'gs' ? 'bg-yellow-400 text-red-900 border-2 border-transparent' : 'bg-white text-slate-900 shadow-md scale-102 border-2 border-slate-200')
+                    : (theme.id === 'gs' ? 'bg-red-800 text-yellow-300 hover:bg-red-900' : 'bg-black/30 text-white hover:bg-black/40 backdrop-blur-sm')
                 }`}
+                style={{
+                  backgroundColor: activeTab === tab.id && viewMode === 'paginated' 
+                    ? (theme.id === 'gs' ? '#facc15' : '#ffffff') 
+                    : (theme.id === 'gs' ? '#991b1b' : 'rgba(0,0,0,0.3)'),
+                  color: activeTab === tab.id && viewMode === 'paginated' 
+                    ? (theme.id === 'gs' ? '#7f1d1d' : '#0f172a') 
+                    : (theme.id === 'gs' ? '#fde047' : '#ffffff')
+                }}
               >
                 BÖLÜM {tab.id + 1}
               </button>
             ))}
           </div>
           {/* Subtle fade effects to indicate scroll */}
-          <div className="absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-inherit to-transparent pointer-events-none opacity-50" />
-          <div className="absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-inherit to-transparent pointer-events-none opacity-50" />
+          <div className="absolute left-0 top-0 bottom-0 w-6 bg-gradient-to-r from-blue-600 to-transparent pointer-events-none opacity-40" />
+          <div className="absolute right-0 top-0 bottom-0 w-6 bg-gradient-to-l from-blue-600 to-transparent pointer-events-none opacity-40" />
         </div>
 
         {/* Commands Bar */}
-        <div className={`commands-bar transition-all duration-300 ${theme.subColor} border-b border-black/5 py-1.5 w-full shadow-sm overflow-x-auto no-scrollbar flex items-center justify-start md:justify-center space-x-2 px-3`}>
+        <div className="commands-bar transition-all duration-300 bg-slate-100/90 border-b border-slate-200/80 py-2.5 w-full shadow-sm overflow-x-auto no-scrollbar flex items-center justify-start md:justify-center space-x-2.5 px-4">
           <button 
             onClick={() => {
                setShowAllAnswers(!showAllAnswers);
-               // Force re-render of current visible items by slightly nudging scroll
                if (containerRef.current) {
                  containerRef.current.scrollTop += 1;
                  setTimeout(() => { if (containerRef.current) containerRef.current.scrollTop -= 1; }, 50);
                }
             }}
-            className={`flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-black px-3 rounded-lg flex items-center space-x-1 shadow-md active:scale-90 transition-all duration-75 border border-black/5 ${
-              showAllAnswers ? 'bg-red-500 text-white' : 'bg-white text-red-800'
-            }`}
+              className={`flex-shrink-0 h-[38px] text-xs font-black px-4 rounded-2xl flex items-center space-x-1.5 shadow-sm active:scale-95 transition-all duration-75 border ${
+                showAllAnswers 
+                  ? `${theme.activeBg} ${theme.activeText} border-yellow-400` 
+                  : 'bg-white text-rose-600 border-slate-200/80 hover:bg-slate-50'
+              }`}
           >
-            <Eye className="w-3 h-3" />
+            <Eye className="w-3.5 h-3.5" />
             <span>CEVAPLAR</span>
           </button>
 
@@ -3037,7 +3050,6 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                 setShowWrongOnly(false);
                 setActiveTab(0);
                 
-                // Professional Scroll Animation: Snappy
                 requestAnimationFrame(() => {
                   if (containerRef.current) {
                     containerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
@@ -3045,21 +3057,21 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                 });
               }
             }}
-            className={`flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-black px-3 rounded-lg flex items-center space-x-1.5 shadow-md active:scale-90 transition-all duration-75 border-2 ${
+            className={`flex-shrink-0 h-[38px] text-xs font-black px-4 rounded-2xl flex items-center space-x-2 shadow-sm active:scale-95 transition-all duration-75 border ${
               viewMode === 'continuous' 
-                ? 'bg-green-600 text-white border-green-400' 
-                : 'bg-white text-green-700 border-green-100 hover:border-green-300'
+                ? `${theme.activeBg} ${theme.activeText} border-yellow-400`
+                : 'bg-white text-emerald-600 border-slate-200/80 hover:bg-slate-50'
             }`}
           >
-            <div className={`w-2 h-2 rounded-full ${viewMode === 'continuous' ? 'bg-white shadow-[0_0_6px_white]' : 'bg-green-500'}`} />
+            <div className={`w-2.5 h-2.5 rounded-full ${viewMode === 'continuous' ? 'bg-white' : 'bg-emerald-500 animate-pulse'}`} />
             <span className="tracking-wide">{viewMode === 'continuous' ? 'TÜMÜ' : 'TEK TEK'}</span>
           </button>
 
           <button 
             onClick={() => setShowResetConfirm(true)}
-            className="flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-black px-3 rounded-lg flex items-center space-x-1 shadow-md active:scale-95 transition-all border border-red-200 bg-white text-red-600 hover:bg-neutral-50"
+            className="flex-shrink-0 h-[38px] text-xs font-black px-4 rounded-2xl flex items-center space-x-1.5 shadow-sm active:scale-95 transition-all border border-slate-200/80 bg-white text-rose-600 hover:bg-slate-50"
           >
-            <RotateCcw className="w-3 h-3" />
+            <RotateCcw className="w-3.5 h-3.5" />
             <span>SIFIRLA</span>
           </button>
 
@@ -3068,7 +3080,6 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
               const newState = !showWrongOnly;
               setShowWrongOnly(newState);
               
-              // Scroll to top when filtering
               requestAnimationFrame(() => {
                 if (virtuosoRef.current) {
                   virtuosoRef.current.scrollToIndex({ index: 0, align: 'start' });
@@ -3077,11 +3088,13 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                 }
               });
             }}
-            className={`flex-shrink-0 h-[32px] text-[9px] md:text-[11px] font-black px-3 rounded-lg flex items-center space-x-1 shadow-md active:scale-90 transition-all duration-75 border border-black/5 ${
-              showWrongOnly ? 'bg-red-600 text-white' : 'bg-white text-red-800'
+            className={`flex-shrink-0 h-[38px] text-xs font-black px-4 rounded-2xl flex items-center space-x-1.5 shadow-sm active:scale-95 transition-all duration-75 border ${
+              showWrongOnly 
+                ? `${theme.activeBg} ${theme.activeText} border-yellow-400`
+                : 'bg-white text-rose-600 border-slate-200/80 hover:bg-slate-50'
             }`}
           >
-            <AlertCircle className="w-3 h-3" />
+            <AlertCircle className="w-3.5 h-3.5" />
             <span>YANLIŞLAR</span>
           </button>
 
@@ -3165,7 +3178,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
 
       {/* FABs */}
       <AnimatePresence>
-        <div className="fixed bottom-8 right-8 flex flex-col space-y-4 z-[120]">
+        <div className="fixed bottom-5 right-4 sm:bottom-8 sm:right-8 flex flex-col space-y-3 z-[120]">
           {showFab && (
             <motion.button
               initial={{ opacity: 0, scale: 0.5, y: 20 }}
@@ -3179,9 +3192,9 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
                   containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                 }
               }}
-              className="w-14 h-14 bg-white text-neutral-900 rounded-full shadow-2xl flex items-center justify-center transition-all border border-neutral-100 active:scale-110"
+              className="w-12 h-12 sm:w-14 sm:h-14 bg-white text-neutral-900 rounded-full shadow-2xl flex items-center justify-center transition-all border border-neutral-200 active:scale-110"
             >
-              <ArrowUp className="w-6 h-6" />
+              <ArrowUp className="w-5 h-5 sm:w-6 sm:h-6" />
             </motion.button>
           )}
 
@@ -3190,10 +3203,10 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
             animate={{ opacity: 1, scale: 1, y: 0 }}
             whileTap={{ scale: 0.9 }}
             onClick={() => setShowKpssAtlas(true)}
-            className="w-14 h-14 bg-gradient-to-tr from-indigo-600 to-sky-500 text-white rounded-full shadow-2xl flex items-center justify-center transition-all group relative border border-white/20 hover:scale-105 active:scale-95 cursor-pointer"
+            className={`w-12 h-12 sm:w-14 sm:h-14 ${theme.id === 'gs' ? 'bg-yellow-400 text-red-900' : theme.bg + ' ' + theme.textColor} rounded-full shadow-2xl flex items-center justify-center transition-all group relative border border-white/20 hover:scale-105 active:scale-95 cursor-pointer`}
             title="KPSS Coğrafya & Tarih Atlası"
           >
-            <Globe className="w-6 h-6 group-hover:rotate-45 transition-transform" />
+            <Globe className="w-5 h-5 sm:w-6 sm:h-6 group-hover:rotate-45 transition-transform" />
             <span className="absolute -top-1 -right-1 bg-red-500 text-white font-black text-[9px] px-1.5 py-0.5 rounded-full animate-bounce">
               YENİ
             </span>
@@ -3204,9 +3217,10 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
             animate={{ opacity: 1, scale: 1, y: 0 }}
             whileTap={{ scale: 0.9 }}
             onClick={() => setIsDrawingMode(!isDrawingMode)}
-            className={`w-14 h-14 ${isDrawingMode ? 'bg-neutral-900' : theme.bg} text-white rounded-full shadow-2xl flex items-center justify-center transition-all group`}
+            className={`w-12 h-12 sm:w-14 sm:h-14 ${isDrawingMode ? 'bg-neutral-900' : (theme.id === 'gs' ? 'bg-red-600' : theme.bg)} text-white rounded-full shadow-2xl flex items-center justify-center transition-all group hover:scale-105 active:scale-95 cursor-pointer`}
+            title="Çizim Modu"
           >
-            <Pencil className="w-6 h-6 group-hover:rotate-12 transition-transform" />
+            <Pencil className="w-5 h-5 sm:w-6 sm:h-6 group-hover:rotate-12 transition-transform" />
           </motion.button>
         </div>
       </AnimatePresence>

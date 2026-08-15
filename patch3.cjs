@@ -1,22 +1,7 @@
 const fs = require('fs');
-let code = fs.readFileSync('src/components/Navbar.tsx', 'utf8');
-
-const target = `    let promptEvent = deferredPrompt || (window as any).deferredPWAInstallPrompt || getDeferredPrompt() as any;
-    
-    if (promptEvent && typeof promptEvent.prompt === 'function') {
-      try {
-        await promptEvent.prompt();`;
-
-const replacement = `    let promptEvent = deferredPrompt || (window as any).deferredPWAInstallPrompt || getDeferredPrompt() as any;
-    
-    // Resolve nested CustomEvent if it was wrapped
-    if (promptEvent && promptEvent.detail && typeof promptEvent.detail.prompt === 'function') {
-        promptEvent = promptEvent.detail;
-    }
-
-    if (promptEvent && typeof promptEvent.prompt === 'function') {
-      try {
-        await promptEvent.prompt();`;
-
-code = code.replace(target, replacement);
-fs.writeFileSync('src/components/Navbar.tsx', code);
+const content = fs.readFileSync('src/components/LessonView.tsx', 'utf8');
+const newContent = content.replace(
+  /activeLessonId, currentLesson\.id, lesson\.id, userProfile\?\.role\]\);/g,
+  'activeLessonId, currentLesson.id, currentLesson.parentLessonId, lesson.id, userProfile?.role]);'
+);
+fs.writeFileSync('src/components/LessonView.tsx', newContent);

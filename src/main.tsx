@@ -135,10 +135,24 @@ if ('serviceWorker' in navigator) {
 export const getDeferredPrompt = getActivePromptEvent;
 export const clearDeferredPrompt = clearActivePromptEvent;
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>,
-);
+const rootElement = document.getElementById('root');
+if (rootElement) {
+  try {
+    createRoot(rootElement).render(
+      <StrictMode>
+        <ErrorBoundary>
+          <App />
+        </ErrorBoundary>
+      </StrictMode>
+    );
+  } catch (mountErr: any) {
+    console.error("Critical mount error:", mountErr);
+    rootElement.innerHTML = `
+      <div style="min-height:100vh;background:#0b0f19;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:sans-serif;">
+        <div style="font-size:18px;font-weight:bold;margin-bottom:12px;letter-spacing:1px;">SIRÇA AKADEMİ</div>
+        <div style="font-size:13px;color:#94a3b8;margin-bottom:20px;max-width:300px;line-height:1.5;">Cihazınızda uygulama yüklenirken bir uyumluluk sorunu oluştu.</div>
+        <button onclick="window.location.reload()" style="background:#3b82f6;color:#fff;border:none;padding:12px 24px;border-radius:12px;font-weight:bold;cursor:pointer;">Tekrar Dene</button>
+      </div>
+    `;
+  }
+}

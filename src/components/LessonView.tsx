@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import confetti from 'canvas-confetti';
 import { db, auth, handleFirestoreError, OperationType, updateUserProgress, updateStudyTime, getContentVersions, isQuotaExceeded, updateContentVersion, fetchExistingCourseQuestions } from '../firebase';
-import { collection, getDocs, query, orderBy, limit, where, doc, onSnapshot, deleteDoc } from 'firebase/firestore';
+import { collection, getDocs, getDocsFromCache, getDocsFromServer, query, orderBy, limit, where, doc, onSnapshot, deleteDoc } from 'firebase/firestore';
 import { Course, Lesson, Question, Vocabulary, Test } from '../types';
 import { ChevronRight, Play, BookOpen, Book, HelpCircle, CheckCircle, XCircle, ArrowLeft, Brain, BrainCircuit, Languages, Sparkles, Gamepad2, ChevronLeft, RefreshCw, Clock, Maximize2, Palette, Trophy, AlertCircle, Info, Volume2, Headphones, Smartphone, ShieldCheck, Cpu, FileUp, Loader2, Trash2, Edit3, X, Layers, Bot, User, ChevronDown, ChevronUp } from 'lucide-react';
 import { motion, AnimatePresence, Reorder } from 'motion/react';
@@ -114,6 +114,7 @@ interface LessonViewProps {
   userProfile: any;
   onBack: () => void;
   onSelectLesson: (l: Lesson) => void;
+  initialTestId?: string;
 }
 
 export interface ParsedExample {
@@ -177,53 +178,58 @@ export function parseExample(exampleStr?: string): ParsedExample {
   };
 }
 
-export default function LessonView({ course, lesson, userProfile, onBack, onSelectLesson }: LessonViewProps) {
-  const isShortcut = lesson.isShortcut && lesson.shortcutTo;
-  const activeCourseId = isShortcut ? lesson.shortcutTo!.courseId : course.id;
-  const activeLessonId = isShortcut ? lesson.shortcutTo!.lessonId : lesson.id;
+export default function LessonView({ course, lesson, userProfile, onBack, onSelectLesson, initialTestId }: LessonViewProps) {
+  const [currentLesson, setCurrentLesson] = useState<Lesson>(lesson);
+
+  const isShortcut = !!((currentLesson?.isShortcut && currentLesson?.shortcutTo) || (lesson?.isShortcut && lesson?.shortcutTo));
+  const activeCourseId = isShortcut ? (currentLesson?.shortcutTo?.courseId || lesson?.shortcutTo!.courseId) : course.id;
+  const activeLessonId = isShortcut ? (currentLesson?.shortcutTo?.lessonId || lesson?.shortcutTo!.lessonId) : lesson.id;
+
+  const isFetchingRef = useRef(false);
+  const lastFetchedLessonIdRef = useRef<string | null>(null);
 
   useSession(course.id, lesson.id, lesson.title);
   const { theme, setThemeById, currentThemeId } = useTheme();
 
   const [questions, setQuestions] = useState<Question[]>(() => {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(`cache_questions_${activeLessonId}`);
+      const saved = localStorage.getItem(`cache_questions_${activeLessonId}`) || localStorage.getItem(`cache_questions_${lesson.id}`);
       return saved ? JSON.parse(saved) : [];
     }
     return [];
   });
   const [tests, setTests] = useState<Test[]>(() => {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(`cache_tests_${lesson.id}`);
+      const saved = localStorage.getItem(`cache_tests_${activeLessonId}`) || localStorage.getItem(`cache_tests_${lesson.id}`) || (lesson.shortcutTo?.lessonId ? localStorage.getItem(`cache_tests_${lesson.shortcutTo.lessonId}`) : null);
       return saved ? JSON.parse(saved) : [];
     }
     return [];
   });
-  const [selectedTestId, setSelectedTestId] = useState<string | null>(null);
+  const [selectedTestId, setSelectedTestId] = useState<string | null>(initialTestId || null);
   const [vocabulary, setVocabulary] = useState<Vocabulary[]>(() => {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(`cache_vocab_${lesson.id}`);
+      const saved = localStorage.getItem(`cache_vocab_${activeLessonId}`) || localStorage.getItem(`cache_vocab_${lesson.id}`) || (lesson.shortcutTo?.lessonId ? localStorage.getItem(`cache_vocab_${lesson.shortcutTo.lessonId}`) : null);
       return saved ? JSON.parse(saved) : [];
     }
     return [];
   });
   const [subLessons, setSubLessons] = useState<Lesson[]>(() => {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(`cache_sublessons_${lesson.id}`);
+      const saved = localStorage.getItem(`cache_sublessons_${activeLessonId}`) || localStorage.getItem(`cache_sublessons_${lesson.id}`) || (lesson.shortcutTo?.lessonId ? localStorage.getItem(`cache_sublessons_${lesson.shortcutTo.lessonId}`) : null);
       return saved ? JSON.parse(saved) : [];
     }
     return [];
   });
   const [flashcards, setFlashcards] = useState<any[]>(() => {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(`cache_flashcards_${lesson.id}`);
+      const saved = localStorage.getItem(`cache_flashcards_${activeLessonId}`) || localStorage.getItem(`cache_flashcards_${lesson.id}`) || (lesson.shortcutTo?.lessonId ? localStorage.getItem(`cache_flashcards_${lesson.shortcutTo.lessonId}`) : null);
       return saved ? JSON.parse(saved) : [];
     }
     return [];
   });
   const [mnemonics, setMnemonics] = useState<any[]>(() => {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(`cache_mnemonics_${lesson.id}`);
+      const saved = localStorage.getItem(`cache_mnemonics_${activeLessonId}`) || localStorage.getItem(`cache_mnemonics_${lesson.id}`) || (lesson.shortcutTo?.lessonId ? localStorage.getItem(`cache_mnemonics_${lesson.shortcutTo.lessonId}`) : null);
       return saved ? JSON.parse(saved) : [];
     }
     return [];
@@ -234,8 +240,15 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [newCardTitle, setNewCardTitle] = useState("");
   const [renamingMnemonicId, setRenamingMnemonicId] = useState<string | null>(null);
   const [newMnemonicTitle, setNewMnemonicTitle] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [isPlayingTest, setIsPlayingTest] = useState(false);
+  const [loading, setLoading] = useState(() => {
+    if (typeof localStorage !== 'undefined') {
+      const savedTests = localStorage.getItem(`cache_tests_${activeLessonId}`) || localStorage.getItem(`cache_tests_${lesson.id}`);
+      const savedQs = localStorage.getItem(`cache_questions_${activeLessonId}`) || localStorage.getItem(`cache_questions_${lesson.id}`);
+      if (savedTests || savedQs) return false;
+    }
+    return true;
+  });
+  const [isPlayingTest, setIsPlayingTest] = useState(!!initialTestId);
   const [isPlayingSlideshow, setIsPlayingSlideshow] = useState(false);
   const [showGames, setShowGames] = useState(false);
   const [workshopSource, setWorkshopSource] = useState<'admin' | 'personal' | null>(null);
@@ -1660,10 +1673,17 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
     }
   };
   // Data splitting for workshops
-  const systemTests = tests.filter(t => isAdmin || !t.isAI || !t.createdBy || t.createdBy === 'system' || t.createdBy === userProfile?.uid);
-  const personalTests = tests.filter(t => t.createdBy === userProfile?.uid);
+  const systemTests = tests.filter(t => 
+    isAdmin || 
+    t.isPersonal !== true || 
+    t.isPublic !== false || 
+    t.createdBy === 'system' || 
+    !t.createdBy || 
+    t.createdBy !== userProfile?.uid
+  );
+  const personalTests = tests.filter(t => t.createdBy === userProfile?.uid && t.isPersonal === true);
   
-  const systemFlashcards = flashcards.filter(f => isAdmin || !f.isAI || !f.createdBy || f.createdBy === 'system' || f.createdBy === userProfile?.uid);
+  const systemFlashcards = flashcards.filter(f => isAdmin || (!f.isPersonal && f.isPublic !== false) || f.createdBy === 'system' || f.createdBy === userProfile?.uid);
   const personalFlashcards = flashcards.filter(f => 
     f.createdBy === userProfile?.uid || 
     !f.createdBy || 
@@ -1671,7 +1691,7 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
     f.createdBy === 'anonymous'
   );
   
-  const systemMnemonics = mnemonics.filter(m => isAdmin || !m.isAI || !m.createdBy || m.createdBy === 'system' || m.createdBy === userProfile?.uid);
+  const systemMnemonics = mnemonics.filter(m => isAdmin || (!m.isPersonal && m.isPublic !== false) || m.createdBy === 'system' || m.createdBy === userProfile?.uid);
   const personalMnemonics = mnemonics.filter(m => 
     m.createdBy === userProfile?.uid || 
     !m.createdBy || 
@@ -2571,11 +2591,20 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
     
     // Check if test is a branch exam
     const activeTest = tests.find(t => t.id === selectedTestId);
-    if (activeTest?.isBranchExam && activeTest.questions) {
+    if (activeTest?.isBranchExam && activeTest.questions && activeTest.questions.length > 0) {
       return activeTest.questions;
     }
     
-    return questions.filter(q => q.testId === selectedTestId);
+    const matched = questions.filter(q => q.testId === selectedTestId);
+    // If no questions explicitly matched testId but we have questions in pool and only 1 test or fallback needed
+    if (matched.length === 0 && questions.length > 0) {
+      if (tests.length === 1 || selectedTestId === 'orphaned' || !activeTest?.id) {
+        return questions;
+      }
+      const unassigned = questions.filter(q => !q.testId);
+      if (unassigned.length > 0) return unassigned;
+    }
+    return matched;
   }, [selectedTestId, questions, tests]);
 
   const [showColorPicker, setShowColorPicker] = useState(false);
@@ -2590,30 +2619,58 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
 
   useEffect(() => {
     setIsContentCollapsed(true);
-  }, [lesson?.id]);
-
-  const [currentLesson, setCurrentLesson] = useState<Lesson>(lesson);
+    setCurrentLesson(prev => {
+      if (prev.id === lesson.id) {
+        return {
+          ...lesson,
+          ...prev,
+          title: lesson.title || prev.title,
+          isShortcut: lesson.isShortcut || prev.isShortcut,
+          shortcutTo: lesson.shortcutTo || prev.shortcutTo
+        };
+      }
+      return lesson;
+    });
+  }, [lesson.id]);
 
   const filteredPodcasts = useMemo(() => {
     return savedPodcasts.filter(pod => pod.lessonId === currentLesson.id);
   }, [savedPodcasts, currentLesson.id]);
 
-  // Subscribe to real-time updates for the current lesson document
+  // Subscribe to real-time updates for the active lesson document
   useEffect(() => {
-    if (!course?.id || !lesson?.id || isQuotaExceeded) return;
+    if (!activeCourseId || !activeLessonId || isQuotaExceeded) return;
     
-    const lessonRef = doc(db, 'courses', course.id, 'lessons', lesson.id);
+    const lessonRef = doc(db, 'courses', activeCourseId, 'lessons', activeLessonId);
     const unsubscribe = onSnapshot(lessonRef, (snapshot) => {
       if (snapshot.exists()) {
-        const updatedLesson = { id: snapshot.id, ...snapshot.data() } as Lesson;
-        setCurrentLesson(updatedLesson);
+        const realData = snapshot.data();
+        setCurrentLesson(prev => {
+          if (
+            prev.content === realData.content &&
+            prev.title === (realData.title || prev.title) &&
+            prev.videoUrl === realData.videoUrl &&
+            prev.imageUrl === realData.imageUrl &&
+            prev.parentLessonId === realData.parentLessonId
+          ) {
+            return prev;
+          }
+          return { 
+            ...prev,
+            ...realData,
+            id: lesson.id, 
+            title: lesson.title || realData.title || prev.title,
+            isShortcut: lesson.isShortcut || prev.isShortcut || realData.isShortcut,
+            shortcutTo: lesson.shortcutTo || prev.shortcutTo || realData.shortcutTo
+          } as Lesson;
+        });
       }
     }, (error) => {
       console.warn("Lesson real-time sync failed", error);
     });
     
     return () => unsubscribe();
-  }, [course?.id, lesson?.id]);
+  }, [activeCourseId, activeLessonId, lesson.id, isQuotaExceeded]);
 
   // Track progress and study time
   useEffect(() => {
@@ -2725,231 +2782,503 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
   });
 
   const fetchContent = React.useCallback(async (forceHeader = false) => {
-    // 1. Check metadata version first (Admins always bypass, students use 24h cache)
-    const versions = await getContentVersions(forceHeader || userProfile?.role === 'admin');
-    const lessonPathKey = `courses_${course.id}_lessons_${currentLesson.id}`.replace(/\//g, '_');
-    const globalSyncKey = 'global_sync';
-    
-    const remoteVersion = versions[lessonPathKey] || 0;
-    const globalRemoteVersion = versions[globalSyncKey] || 0;
-    
-    const localVersionKey = `cache_version_${currentLesson.id}`;
-    const globalLocalVersionKey = `cache_global_version`;
-    
-    const localVersion = parseInt(localStorage.getItem(localVersionKey) || '0');
-    const globalLocalVersion = parseInt(localStorage.getItem(globalLocalVersionKey) || '0');
+    if (isFetchingRef.current && !forceHeader) return;
+    isFetchingRef.current = true;
+    try {
+      // 1. Check metadata version first (Admins always bypass, students use 24h cache)
+      const versions = await getContentVersions(forceHeader || userProfile?.role === 'admin');
+      const lessonPathKey = `courses_${activeCourseId}_lessons_${activeLessonId}`.replace(/\//g, '_');
+      const globalSyncKey = 'global_sync';
+      
+      const remoteVersion = versions[lessonPathKey] || 0;
+      const globalRemoteVersion = versions[globalSyncKey] || 0;
+      
+      const localVersionKey = `cache_version_${activeLessonId}`;
+      const globalLocalVersionKey = `cache_global_version`;
+      
+      const localVersion = parseInt(localStorage.getItem(localVersionKey) || '0');
+      const globalLocalVersion = parseInt(localStorage.getItem(globalLocalVersionKey) || '0');
 
-    // Mathematically minimize quota: if versions match, force reading from Firestore's IndexedDB cache
-    const isVersionMatch = !forceHeader && 
-                        localVersion > 0 && 
-                        localVersion >= remoteVersion && 
-                        globalLocalVersion >= globalRemoteVersion;
+      // Mathematically minimize quota: if versions match, force reading from Firestore's IndexedDB cache
+      const isVersionMatch = !forceHeader && 
+                          localVersion > 0 && 
+                          localVersion >= remoteVersion && 
+                          globalLocalVersion >= globalRemoteVersion;
 
-    setLoading(true);
-
-    const helperFetch = async (q: any, isVersionMatch: boolean) => {
-        let snapshot;
-        const { getDocsFromCache, getDocsFromServer, getDocs } = await import('firebase/firestore');
-        try {
-            if (isVersionMatch) {
-                try {
-                    snapshot = await getDocsFromCache(q);
-                    if (snapshot.empty) {
-                        snapshot = await getDocsFromServer(q);
-                    }
-                } catch (cacheErr) {
-                    snapshot = await getDocsFromServer(q);
-                }
-            } else {
-                snapshot = await getDocsFromServer(q);
-            }
-        } catch (serverErr) {
-            // Ultimate fallback to offline cache if network fails
-            snapshot = await getDocs(q);
-        }
-        return snapshot;
-    };
-
-    const fetchQuestions = async () => {
-      try {
-        const q = query(
-          collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'questions'),
-          limit(5000)
-        );
-        const snapshot = await helperFetch(q, isVersionMatch);
-        const fetchedQuestions = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Question));
-        fetchedQuestions.sort((a, b) => (a.order || 0) - (b.order || 0));
-        setQuestions(fetchedQuestions);
-        try { localStorage.setItem(`cache_questions_${currentLesson.id}`, JSON.stringify(fetchedQuestions)); } catch (e) { console.warn('Cache quota exceeded'); }
-      } catch (err) {
-        console.error("fetchQuestions completely failed:", err);
+      if (!isVersionMatch && (!tests || tests.length === 0) && (!questions || questions.length === 0)) {
+        setLoading(true);
       }
-    };
 
-    const fetchTests = async () => {
-      try {
-        const tq = query(collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'tests'), limit(200));
-        const snapshot = await helperFetch(tq, isVersionMatch);
-        const fetchedTests = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Test)).sort((a, b) => (a.order || 0) - (b.order || 0));
-        setTests(fetchedTests);
-        try { localStorage.setItem(`cache_tests_${currentLesson.id}`, JSON.stringify(fetchedTests)); } catch (e) { console.warn('Cache quota exceeded'); }
-      } catch (err) {
-        console.error("fetchTests failed", err);
-      }
-    };
-
-    const fetchVocab = async () => {
-      try {
-        const vq = query(collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'vocabulary'), limit(5000));
-        const snapshot = await helperFetch(vq, isVersionMatch);
-        const fetchedVocab = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Vocabulary));
-        
-        let globalVocab: any[] = [];
-        try {
-          const gq = query(collection(db, 'global_vocabulary'), limit(2000));
-          const gSnapshot = await helperFetch(gq, false);
-          globalVocab = gSnapshot.docs
-            .map(docSnap => ({ id: docSnap.id, isPersonal: false, ...docSnap.data() }))
-            .filter((v: any) => {
-              const courseMatch = !v.courseId || v.courseId === course.id;
-              const lessonMatch = !v.lessonId || v.lessonId === currentLesson.id;
-              return courseMatch && lessonMatch && (v.showInWorkshop !== false);
-            });
-        } catch (ge) {
-          console.error("fetch global_vocabulary failed", ge);
-        }
-
-        let personalVocab: any[] = [];
-        if (userProfile?.uid) {
+      const helperFetch = async (q: any, isVersionMatch: boolean) => {
+          let snapshot;
           try {
-            const pvq = query(
-              collection(db, 'users', userProfile.uid, 'personal_vocabulary'), 
-              where('lessonId', '==', currentLesson.id),
-              limit(500)
-            );
-            const pSnapshot = await helperFetch(pvq, isVersionMatch);
-            personalVocab = pSnapshot.docs.map(doc => ({ id: doc.id, isPersonal: true, ...doc.data() }));
-          } catch (e) {}
-        }
-        
-        const combinedAdmin = [...fetchedVocab, ...globalVocab];
-        const seenKeys = new Set();
-        const dedupedAdmin = combinedAdmin.filter(v => {
-          const w = v.word?.trim().toLowerCase();
-          const t = v.translation?.trim().toLowerCase();
-          if (!w) return false;
-          const key = `${w}_${t}`;
-          if (seenKeys.has(key)) return false;
-          seenKeys.add(key);
-          return true;
-        });
-
-        const combinedVocab = [...dedupedAdmin, ...personalVocab];
-        setVocabulary(combinedVocab);
-        try { localStorage.setItem(`cache_vocab_${currentLesson.id}`, JSON.stringify(combinedVocab)); } catch (e) { console.warn('Cache quota exceeded'); }
-      } catch (err) {
-        console.error("fetchVocab failed", err);
-      }
-    };
-
-    const fetchSubLessons = async () => {
-      try {
-        const sq = query(collection(db, 'courses', activeCourseId, 'lessons'), where('parentLessonId', '==', activeLessonId));
-        const snapshot = await helperFetch(sq, isVersionMatch);
-        let filtered = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Lesson)).sort((a, b) => (a.order || 0) - (b.order || 0));
-        if (isShortcut) {
-          filtered = filtered.map(l => ({ ...l, isShortcut: true, shortcutTo: { courseId: activeCourseId, lessonId: l.id } }));
-        }
-        if (userProfile?.role !== 'admin') filtered = filtered.filter(l => l.isPublic !== false);
-        setSubLessons(filtered);
-        try { localStorage.setItem(`cache_sublessons_${currentLesson.id}`, JSON.stringify(filtered)); } catch (e) { console.warn('Cache quota exceeded'); }
-      } catch (err) {
-        console.error("fetchSubLessons failed", err);
-      }
-    };
-
-    const fetchFlashcards = async () => {
-      try {
-        const fq = query(collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'flashcards'), limit(100));
-        const snapshot = await helperFetch(fq, isVersionMatch);
-        const fetched = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
-        
-        // Merge with local storage cache to prevent empty cloud state from deleting locally generated items
-        let localCards: any[] = [];
-        try {
-          const cached = localStorage.getItem(`cache_flashcards_${currentLesson.id}`);
-          if (cached) {
-            localCards = JSON.parse(cached);
+              if (isVersionMatch) {
+                  try {
+                      snapshot = await getDocsFromCache(q);
+                      if (!snapshot || snapshot.empty) {
+                          snapshot = await getDocsFromServer(q);
+                      }
+                  } catch (cacheErr) {
+                      snapshot = await getDocsFromServer(q);
+                  }
+              } else {
+                  snapshot = await getDocsFromServer(q);
+              }
+          } catch (serverErr) {
+              // Ultimate fallback to offline cache if network fails
+              snapshot = await getDocs(q);
           }
-        } catch(e) {}
+          return snapshot;
+      };
 
-        const combinedMap = new Map<string, any>();
-        localCards.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
-        fetched.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+      // 1. First resolve true target lesson and course if this is a shortcut or copied lesson
+      let targetCId = (currentLesson?.isShortcut && currentLesson?.shortcutTo?.courseId) || (lesson?.isShortcut && lesson?.shortcutTo?.courseId) || course.id;
+      let targetLId = (currentLesson?.isShortcut && currentLesson?.shortcutTo?.lessonId) || (lesson?.isShortcut && lesson?.shortcutTo?.lessonId) || lesson.id;
+      let resolvedParentLessonId = currentLesson.parentLessonId || lesson.parentLessonId;
 
-        const finalized = Array.from(combinedMap.values());
-        setFlashcards(finalized);
-        try { localStorage.setItem(`cache_flashcards_${currentLesson.id}`, JSON.stringify(finalized)); } catch (e) { console.warn('Cache quota exceeded'); }
-      } catch (err) {
-        console.error("fetchFlashcards failed", err);
-      }
-    };
-
-    const fetchMnemonics = async () => {
       try {
-        const mq = query(collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'mnemonics'), limit(100));
-        const snapshot = await helperFetch(mq, isVersionMatch);
-        const fetched = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
-        
-        // Merge with local storage cache to prevent empty cloud state from deleting locally generated items
-        let localMnemonics: any[] = [];
-        try {
-          const cached = localStorage.getItem(`cache_mnemonics_${currentLesson.id}`);
-          if (cached) {
-            localMnemonics = JSON.parse(cached);
+        let loop = 0;
+        let finalData: any = null;
+
+        while (loop < 5) {
+          const realRef = doc(db, 'courses', targetCId, 'lessons', targetLId);
+          const realSnap = await getDoc(realRef);
+          if (realSnap.exists()) {
+            const rData = realSnap.data();
+            finalData = rData;
+            if (rData.parentLessonId) {
+              resolvedParentLessonId = rData.parentLessonId;
+            }
+            if (rData.isShortcut && rData.shortcutTo?.courseId && rData.shortcutTo?.lessonId) {
+              targetCId = rData.shortcutTo.courseId;
+              targetLId = rData.shortcutTo.lessonId;
+              loop++;
+              continue;
+            }
+            break;
+          } else {
+            break;
           }
-        } catch(e) {}
+        }
 
-        const combinedMap = new Map<string, any>();
-        localMnemonics.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
-        fetched.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
-
-        const finalized = Array.from(combinedMap.values());
-        setMnemonics(finalized);
-        try { localStorage.setItem(`cache_mnemonics_${currentLesson.id}`, JSON.stringify(finalized)); } catch (e) { console.warn('Cache quota exceeded'); }
+        if (finalData) {
+          setCurrentLesson(prev => {
+            if (
+              prev.content === finalData.content &&
+              prev.title === (finalData.title || prev.title) &&
+              prev.videoUrl === finalData.videoUrl &&
+              prev.imageUrl === finalData.imageUrl &&
+              prev.parentLessonId === (finalData.parentLessonId || prev.parentLessonId) &&
+              prev.shortcutTo?.courseId === targetCId &&
+              prev.shortcutTo?.lessonId === targetLId
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              ...finalData,
+              id: lesson.id,
+              title: lesson.title || finalData.title || prev.title,
+              isShortcut: (targetCId !== course.id || targetLId !== lesson.id) || finalData.isShortcut,
+              shortcutTo: { courseId: targetCId, lessonId: targetLId }
+            } as Lesson;
+          });
+        }
       } catch (err) {
-        console.error("fetchMnemonics failed", err);
+        console.warn("fetchRealLessonData failed:", err);
       }
-    };
 
-    await Promise.all([
-      fetchQuestions(),
-      fetchTests(),
-      fetchVocab(),
-      fetchSubLessons(),
-      fetchFlashcards(),
-      fetchMnemonics()
-    ]);
-    
-    const now = Date.now().toString();
-    localStorage.setItem(localVersionKey, remoteVersion > 0 ? remoteVersion.toString() : now);
-    localStorage.setItem(globalLocalVersionKey, globalRemoteVersion > 0 ? globalRemoteVersion.toString() : now);
-    localStorage.setItem(`cache_time_${currentLesson.id}`, now);
-    setLastSyncTime(now);
-    setLoading(false);
-  }, [course.id, currentLesson.id, userProfile?.role]);
+      const fetchQuestions = async () => {
+        try {
+          const q = query(
+            collection(db, 'courses', targetCId, 'lessons', targetLId, 'questions'),
+            limit(5000)
+          );
+          const snapshot = await helperFetch(q, isVersionMatch);
+          let fetchedQuestions = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Question));
+
+          // Fallback 1: If 0 questions directly on targetLId, check sublessons in parallel
+          if (fetchedQuestions.length === 0) {
+            try {
+              const sq = query(collection(db, 'courses', targetCId, 'lessons'), where('parentLessonId', '==', targetLId));
+              const subSnap = await helperFetch(sq, isVersionMatch);
+              const subLessonIds = subSnap.docs.map(d => d.id);
+              if (subLessonIds.length > 0) {
+                const subResults = await Promise.all(
+                  subLessonIds.map(async (subId) => {
+                    try {
+                      const subQq = query(collection(db, 'courses', targetCId, 'lessons', subId, 'questions'), limit(1000));
+                      const subQSnap = await helperFetch(subQq, isVersionMatch);
+                      return subQSnap.docs.map(d => ({ id: d.id, ...d.data() } as Question));
+                    } catch {
+                      return [];
+                    }
+                  })
+                );
+                const allSubQuestions = subResults.flat();
+                if (allSubQuestions.length > 0) {
+                  fetchedQuestions = allSubQuestions;
+                }
+              }
+            } catch (subErr) {
+              console.warn("Sublesson questions fallback failed", subErr);
+            }
+          }
+
+          // Fallback 2: If still 0 questions and targetLId has a parentLessonId, check parent lesson's questions
+          const parentIdToCheck = resolvedParentLessonId || currentLesson.parentLessonId || lesson.parentLessonId;
+          if (fetchedQuestions.length === 0 && parentIdToCheck) {
+            try {
+              const pq = query(collection(db, 'courses', targetCId, 'lessons', parentIdToCheck, 'questions'), limit(5000));
+              const pSnap = await helperFetch(pq, isVersionMatch);
+              if (!pSnap.empty) {
+                fetchedQuestions = pSnap.docs.map(d => ({ id: d.id, ...d.data() } as Question));
+              }
+            } catch (pe) {
+              console.warn("Parent questions fallback failed", pe);
+            }
+          }
+
+          // Fallback 3: If still 0 and target is different from local lesson, check local course's questions
+          if (fetchedQuestions.length === 0 && (targetCId !== course.id || targetLId !== lesson.id)) {
+            try {
+              const localQ = query(collection(db, 'courses', course.id, 'lessons', lesson.id, 'questions'), limit(5000));
+              const lSnap = await helperFetch(localQ, isVersionMatch);
+              if (!lSnap.empty) {
+                fetchedQuestions = lSnap.docs.map(d => ({ id: d.id, ...d.data() } as Question));
+              }
+            } catch (le) {}
+          }
+
+          // Fallback 4: If still 0 and local lesson has a parent, check local parent questions
+          if (fetchedQuestions.length === 0 && lesson.parentLessonId) {
+            try {
+              const localPQ = query(collection(db, 'courses', course.id, 'lessons', lesson.parentLessonId, 'questions'), limit(5000));
+              const lpSnap = await helperFetch(localPQ, isVersionMatch);
+              if (!lpSnap.empty) {
+                fetchedQuestions = lpSnap.docs.map(d => ({ id: d.id, ...d.data() } as Question));
+              }
+            } catch (lpe) {}
+          }
+
+          fetchedQuestions.sort((a, b) => (a.order || 0) - (b.order || 0));
+          setQuestions(fetchedQuestions);
+          try { 
+            localStorage.setItem(`cache_questions_${currentLesson.id}`, JSON.stringify(fetchedQuestions));
+            localStorage.setItem(`cache_questions_${targetLId}`, JSON.stringify(fetchedQuestions));
+            localStorage.setItem(`cache_questions_${lesson.id}`, JSON.stringify(fetchedQuestions));
+          } catch (e) { console.warn('Cache quota exceeded'); }
+          return fetchedQuestions;
+        } catch (err) {
+          console.error("fetchQuestions completely failed:", err);
+          return [];
+        }
+      };
+
+      const fetchTests = async (currentFetchedQs?: Question[]) => {
+        try {
+          const tq = query(collection(db, 'courses', targetCId, 'lessons', targetLId, 'tests'), limit(200));
+          const snapshot = await helperFetch(tq, isVersionMatch);
+          let fetchedTests = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Test)).sort((a, b) => (a.order || 0) - (b.order || 0));
+          
+          // If no tests directly under this lesson, check if sublessons have tests in parallel
+          if (fetchedTests.length === 0) {
+            try {
+              const sq = query(collection(db, 'courses', targetCId, 'lessons'), where('parentLessonId', '==', targetLId));
+              const subSnap = await helperFetch(sq, isVersionMatch);
+              const subLessonIds = subSnap.docs.map(d => d.id);
+              
+              if (subLessonIds.length > 0) {
+                const subResults = await Promise.all(
+                  subLessonIds.map(async (subId) => {
+                    try {
+                      const subTq = query(collection(db, 'courses', targetCId, 'lessons', subId, 'tests'), limit(100));
+                      const subQq = query(collection(db, 'courses', targetCId, 'lessons', subId, 'questions'), limit(1000));
+                      const [subTSnap, subQSnap] = await Promise.all([
+                        helperFetch(subTq, isVersionMatch),
+                        helperFetch(subQq, isVersionMatch)
+                      ]);
+                      const subT = subTSnap.docs.map(d => ({ id: d.id, ...d.data() } as Test));
+                      const subQ = subQSnap.docs.map(d => ({ id: d.id, ...d.data() } as Question));
+                      return { subT, subQ };
+                    } catch {
+                      return { subT: [], subQ: [] };
+                    }
+                  })
+                );
+
+                const allSubTests = subResults.flatMap(r => r.subT);
+                const allSubQuestions = subResults.flatMap(r => r.subQ);
+                
+                if (allSubTests.length > 0) {
+                  fetchedTests = allSubTests.sort((a, b) => (a.order || 0) - (b.order || 0));
+                }
+                if (allSubQuestions.length > 0) {
+                  setQuestions(prev => {
+                    const existingIds = new Set(prev.map(q => q.id));
+                    const newQs = allSubQuestions.filter(q => !existingIds.has(q.id));
+                    return [...prev, ...newQs];
+                  });
+                }
+              }
+            } catch (subErr) {
+              console.warn("Sublesson test fallback failed", subErr);
+            }
+          }
+
+          // Fallback 2: If still 0 tests and this is a sublesson (has parentLessonId), check parent lesson's tests
+          const parentIdToCheck = resolvedParentLessonId || currentLesson.parentLessonId || lesson.parentLessonId;
+          if (fetchedTests.length === 0 && parentIdToCheck) {
+            try {
+              const ptq = query(collection(db, 'courses', targetCId, 'lessons', parentIdToCheck, 'tests'), limit(100));
+              const ptSnap = await helperFetch(ptq, isVersionMatch);
+              if (!ptSnap.empty) {
+                fetchedTests = ptSnap.docs.map(d => ({ id: d.id, ...d.data() } as Test)).sort((a, b) => (a.order || 0) - (b.order || 0));
+              }
+            } catch (pe) {
+              console.warn("Parent test fallback failed", pe);
+            }
+          }
+
+          // Fallback 3: If still 0 and target is different from local lesson, check local course's tests
+          if (fetchedTests.length === 0 && (targetCId !== course.id || targetLId !== lesson.id)) {
+            try {
+              const localT = query(collection(db, 'courses', course.id, 'lessons', lesson.id, 'tests'), limit(100));
+              const lSnap = await helperFetch(localT, isVersionMatch);
+              if (!lSnap.empty) {
+                fetchedTests = lSnap.docs.map(d => ({ id: d.id, ...d.data() } as Test)).sort((a, b) => (a.order || 0) - (b.order || 0));
+              }
+            } catch (le) {}
+          }
+
+          // Fallback 4: If still 0 tests but questions exist, synthesize test representations so user can click them
+          const poolQuestions = (currentFetchedQs && currentFetchedQs.length > 0) ? currentFetchedQs : questions;
+          if (fetchedTests.length === 0 && poolQuestions.length > 0) {
+            const distinctTestIds = Array.from(new Set(poolQuestions.map(q => q.testId).filter(Boolean))) as string[];
+            if (distinctTestIds.length > 0) {
+              fetchedTests = distinctTestIds.map((tid, idx) => ({
+                id: tid,
+                title: `Test ${idx + 1}`,
+                courseId: targetCId,
+                lessonId: targetLId,
+                order: idx,
+                isPublic: true,
+                isPersonal: false,
+                createdBy: 'system',
+                createdAt: new Date().toISOString()
+              } as Test));
+            } else {
+              // All questions are general (no testId)
+              fetchedTests = [{
+                id: 'orphaned',
+                title: 'Genel Konu Testi',
+                courseId: targetCId,
+                lessonId: targetLId,
+                order: 0,
+                isPublic: true,
+                isPersonal: false,
+                createdBy: 'system',
+                createdAt: new Date().toISOString()
+              } as Test];
+            }
+          }
+
+          if (fetchedTests.length > 0) {
+            setTests(fetchedTests);
+            try { 
+              localStorage.setItem(`cache_tests_${currentLesson.id}`, JSON.stringify(fetchedTests));
+              localStorage.setItem(`cache_tests_${targetLId}`, JSON.stringify(fetchedTests));
+              localStorage.setItem(`cache_tests_${lesson.id}`, JSON.stringify(fetchedTests));
+            } catch (e) { console.warn('Cache quota exceeded'); }
+          }
+          return fetchedTests;
+        } catch (err) {
+          console.error("fetchTests failed", err);
+          return [];
+        }
+      };
+
+      const fetchVocab = async () => {
+        try {
+          const vq = query(collection(db, 'courses', targetCId, 'lessons', targetLId, 'vocabulary'), limit(5000));
+          const snapshot = await helperFetch(vq, isVersionMatch);
+          const fetchedVocab = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Vocabulary));
+          
+          let globalVocab: any[] = [];
+          try {
+            const gq = query(collection(db, 'global_vocabulary'), limit(2000));
+            const gSnapshot = await helperFetch(gq, false);
+            globalVocab = gSnapshot.docs
+              .map(docSnap => ({ id: docSnap.id, isPersonal: false, ...docSnap.data() }))
+              .filter((v: any) => {
+                const courseMatch = !v.courseId || v.courseId === course.id || v.courseId === targetCId;
+                const lessonMatch = !v.lessonId || v.lessonId === currentLesson.id || v.lessonId === targetLId;
+                return courseMatch && lessonMatch && (v.showInWorkshop !== false);
+              });
+          } catch (ge) {
+            console.error("fetch global_vocabulary failed", ge);
+          }
+
+          let personalVocab: any[] = [];
+          if (userProfile?.uid) {
+            try {
+              const pvq = query(
+                collection(db, 'users', userProfile.uid, 'personal_vocabulary'), 
+                where('lessonId', '==', currentLesson.id),
+                limit(500)
+              );
+              const pSnapshot = await helperFetch(pvq, isVersionMatch);
+              personalVocab = pSnapshot.docs.map(doc => ({ id: doc.id, isPersonal: true, ...doc.data() }));
+            } catch (e) {}
+          }
+          
+          const combinedAdmin = [...fetchedVocab, ...globalVocab];
+          const seenKeys = new Set();
+          const dedupedAdmin = combinedAdmin.filter(v => {
+            const w = v.word?.trim().toLowerCase();
+            const t = v.translation?.trim().toLowerCase();
+            if (!w) return false;
+            const key = `${w}_${t}`;
+            if (seenKeys.has(key)) return false;
+            seenKeys.add(key);
+            return true;
+          });
+
+          const combinedVocab = [...dedupedAdmin, ...personalVocab];
+          setVocabulary(combinedVocab);
+          try { 
+            localStorage.setItem(`cache_vocab_${currentLesson.id}`, JSON.stringify(combinedVocab));
+            localStorage.setItem(`cache_vocab_${targetLId}`, JSON.stringify(combinedVocab));
+            localStorage.setItem(`cache_vocab_${lesson.id}`, JSON.stringify(combinedVocab));
+          } catch (e) { console.warn('Cache quota exceeded'); }
+        } catch (err) {
+          console.error("fetchVocab failed", err);
+        }
+      };
+
+      const fetchSubLessons = async () => {
+        try {
+          let sq = query(collection(db, 'courses', targetCId, 'lessons'), where('parentLessonId', '==', targetLId));
+          let snapshot = await helperFetch(sq, isVersionMatch);
+          let docs = snapshot.docs;
+          
+          // Fallback: If 0 docs and target is different from local lesson, check local course's sublessons
+          if (docs.length === 0 && (targetCId !== course.id || targetLId !== lesson.id)) {
+            try {
+              const localSq = query(collection(db, 'courses', course.id, 'lessons'), where('parentLessonId', '==', lesson.id));
+              const localSnap = await helperFetch(localSq, isVersionMatch);
+              if (localSnap && !localSnap.empty) {
+                docs = localSnap.docs;
+              }
+            } catch(e) {}
+          }
+
+          let filtered = docs.map(doc => ({ id: doc.id, ...doc.data() } as Lesson)).sort((a, b) => (a.order || 0) - (b.order || 0));
+          if (isShortcut || targetCId !== course.id || targetLId !== lesson.id) {
+            filtered = filtered.map(l => ({
+              ...l,
+              isShortcut: true,
+              shortcutTo: (l.isShortcut && l.shortcutTo) ? l.shortcutTo : { courseId: targetCId, lessonId: l.id }
+            }));
+          }
+          if (userProfile?.role !== 'admin') filtered = filtered.filter(l => l.isPublic !== false);
+          setSubLessons(filtered);
+          try { 
+            localStorage.setItem(`cache_sublessons_${currentLesson.id}`, JSON.stringify(filtered));
+            localStorage.setItem(`cache_sublessons_${targetLId}`, JSON.stringify(filtered));
+            localStorage.setItem(`cache_sublessons_${lesson.id}`, JSON.stringify(filtered));
+          } catch (e) { console.warn('Cache quota exceeded'); }
+        } catch (err) {
+          console.error("fetchSubLessons failed", err);
+        }
+      };
+
+      const fetchFlashcards = async () => {
+        try {
+          const fq = query(collection(db, 'courses', targetCId, 'lessons', targetLId, 'flashcards'), limit(100));
+          const snapshot = await helperFetch(fq, isVersionMatch);
+          const fetched = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
+          
+          // Merge with local storage cache to prevent empty cloud state from deleting locally generated items
+          let localCards: any[] = [];
+          try {
+            const cached = localStorage.getItem(`cache_flashcards_${currentLesson.id}`) || localStorage.getItem(`cache_flashcards_${targetLId}`);
+            if (cached) {
+              localCards = JSON.parse(cached);
+            }
+          } catch(e) {}
+
+          const combinedMap = new Map<string, any>();
+          localCards.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+          fetched.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+
+          const finalized = Array.from(combinedMap.values());
+          setFlashcards(finalized);
+          try { 
+            localStorage.setItem(`cache_flashcards_${currentLesson.id}`, JSON.stringify(finalized));
+            localStorage.setItem(`cache_flashcards_${targetLId}`, JSON.stringify(finalized));
+            localStorage.setItem(`cache_flashcards_${lesson.id}`, JSON.stringify(finalized));
+          } catch (e) { console.warn('Cache quota exceeded'); }
+        } catch (err) {
+          console.error("fetchFlashcards failed", err);
+        }
+      };
+
+      const fetchMnemonics = async () => {
+        try {
+          const mq = query(collection(db, 'courses', targetCId, 'lessons', targetLId, 'mnemonics'), limit(100));
+          const snapshot = await helperFetch(mq, isVersionMatch);
+          const fetched = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
+          
+          // Merge with local storage cache to prevent empty cloud state from deleting locally generated items
+          let localMnemonics: any[] = [];
+          try {
+            const cached = localStorage.getItem(`cache_mnemonics_${currentLesson.id}`) || localStorage.getItem(`cache_mnemonics_${targetLId}`);
+            if (cached) {
+              localMnemonics = JSON.parse(cached);
+            }
+          } catch(e) {}
+
+          const combinedMap = new Map<string, any>();
+          localMnemonics.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+          fetched.forEach(c => { if (c && c.id) combinedMap.set(c.id, c); });
+
+          const finalized = Array.from(combinedMap.values());
+          setMnemonics(finalized);
+          try { 
+            localStorage.setItem(`cache_mnemonics_${currentLesson.id}`, JSON.stringify(finalized));
+            localStorage.setItem(`cache_mnemonics_${targetLId}`, JSON.stringify(finalized));
+            localStorage.setItem(`cache_mnemonics_${lesson.id}`, JSON.stringify(finalized));
+          } catch (e) { console.warn('Cache quota exceeded'); }
+        } catch (err) {
+          console.error("fetchMnemonics failed", err);
+        }
+      };
+
+      // Run parallel queries on the resolved target lesson
+      const fetchedQs = await fetchQuestions();
+      await Promise.all([
+        fetchTests(fetchedQs),
+        fetchVocab(),
+        fetchSubLessons(),
+        fetchFlashcards(),
+        fetchMnemonics()
+      ]);
+      
+      const now = Date.now().toString();
+      localStorage.setItem(localVersionKey, remoteVersion > 0 ? remoteVersion.toString() : now);
+      localStorage.setItem(globalLocalVersionKey, globalRemoteVersion > 0 ? globalRemoteVersion.toString() : now);
+      localStorage.setItem(`cache_time_${currentLesson.id}`, now);
+      setLastSyncTime(now);
+    } finally {
+      isFetchingRef.current = false;
+      setLoading(false);
+    }
+  }, [course.id, activeCourseId, activeLessonId, currentLesson.id, lesson.id, userProfile?.role]);
 
   useEffect(() => {
-    const timeout = setTimeout(() => {
-      setLoading(false);
-    }, 5000);
-
     fetchContent();
-
-    return () => {
-      clearTimeout(timeout);
-    };
-  }, [fetchContent]);
+  }, [lesson.id, activeLessonId, activeCourseId]);
 
   // Gelişmiş Oyun Durumları (HTML projesinden alınanlar)
   // Helper to clean text and format Roman numerals using utility
@@ -3842,7 +4171,7 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                 }`} 
                 style={{ textAlignLast: 'left' }}
               >
-                <ReactMarkdown components={safeMarkdownComponents} rehypePlugins={[rehypeRaw]}>{currentLesson.content || (subLessons.length > 0 ? '' : 'Bu konu için henüz içerik eklenmemiş.')}</ReactMarkdown>
+                <ReactMarkdown components={safeMarkdownComponents} rehypePlugins={[rehypeRaw]}>{currentLesson.content || (subLessons.length > 0 ? 'Bu ana başlık altında alt konular bulunmaktadır. Çalışmak istediğiniz konuyu ve testleri aşağıdan seçebilirsiniz.' : 'Bu konu için henüz içerik eklenmemiş.')}</ReactMarkdown>
               </div>
 
               {isContentCollapsed && currentLesson.content && currentLesson.content.length > 100 && (
@@ -3948,8 +4277,8 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
               </div>
               <h3 className="text-3xl font-black tracking-tighter mb-4 uppercase">İnteraktif Testler</h3>
               <p className="text-neutral-400 text-sm mb-10 leading-relaxed font-bold tracking-wide">
-                {systemTests.length > 0 ? (
-                  <>Bu konuyla ilgili <span className="text-white">{systemTests.length}</span> adet test bulunuyor. Kendini test etmeye hazır mısın?</>
+                {(systemTests.length > 0 || questions.length > 0) ? (
+                  <>Bu konuyla ilgili <span className="text-white">{systemTests.length + (questions.filter(q => !q.testId || !tests.find(t => t.id === q.testId)).length > 0 ? 1 : 0)}</span> adet test bulunuyor. Kendini test etmeye hazır mısın?</>
                 ) : (
                   <>Bu konuyla ilgili testlere şu an ulaşılamıyor olabilir.</>
                 )}
@@ -4079,7 +4408,7 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                             <span className="text-[10px] opacity-50 font-black uppercase">
                               {isSlideshow 
                                 ? `${(test as any).slides?.length || 0} SLAYT / GÖRSEL` 
-                                : (test.isBranchExam ? `${test.questions?.length || 0} Soru` : `${questions.filter(q => q.testId === test.id).length} Soru`)
+                                : (test.isBranchExam ? `${test.questions?.length || 0} Soru` : `${(questions.filter(q => q.testId === test.id).length || (tests.length === 1 && questions.length > 0 ? questions.length : 0))} Soru`)
                               }
                             </span>
                           </div>

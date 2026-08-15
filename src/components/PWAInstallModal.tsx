@@ -38,10 +38,18 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
     }
 
     // Check if native prompt is ready and poll every 200ms
+    let checkCount = 0;
     const checkPrompt = () => {
+      checkCount++;
       const promptEvent = getActivePromptEvent();
       if (promptEvent && typeof promptEvent.prompt === 'function') {
         setNativePromptAvailable(true);
+      } else {
+        setNativePromptAvailable(false);
+        // After 500ms (2 checks) without prompt, default to showing guide
+        if (checkCount >= 3) {
+          setShowGuideImmediately(true);
+        }
       }
     };
 
@@ -207,7 +215,7 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
             ) : (
               <>
                 {/* Native Prompt Trigger & Confirmation Form */}
-                {!showGuideImmediately && (
+                {!showGuideImmediately && nativePromptAvailable && (
                   <div className="space-y-4">
                     <div className="bg-amber-50 rounded-2xl border border-amber-100 p-4 space-y-3">
                       <div className="flex items-start space-x-3">
@@ -257,23 +265,40 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
                   </div>
                 )}
 
-                {/* Manual Visual Guide (Either force shown or toggle tab) */}
-                {showGuideImmediately && (
+                {/* Manual Visual Guide (Shown when prompt unavailable or requested) */}
+                {(showGuideImmediately || !nativePromptAvailable) && (
                   <div className="space-y-4">
+                    {!nativePromptAvailable && (
+                      <div className="bg-amber-50 border border-amber-200/80 p-4 rounded-2xl space-y-2">
+                        <div className="flex items-center space-x-2 text-amber-900 font-black text-xs uppercase tracking-wider">
+                          <Info className="w-4.5 h-4.5 text-amber-600 flex-shrink-0 animate-pulse" />
+                          <span>Otomatik Yükleme Bildirimi Durduruldu</span>
+                        </div>
+                        <p className="text-xs text-amber-800 leading-relaxed font-medium">
+                          Uygulama telefonunuzda daha önce silindiği veya önbellekte kaldığı için Chrome güvenlik kuralları gereği otomatik açılır pencereyi geçici olarak engellemiştir.
+                        </p>
+                        <div className="pt-2 border-t border-amber-200/60 text-xs font-bold text-amber-900 leading-relaxed">
+                          💡 <span className="font-black text-orange-600">3 SANİYEDE ÇÖZÜM:</span> Tarayıcınızın sağ üst köşesindeki <span className="font-black underline">üç noktaya (⋮)</span> dokunup <span className="font-black underline">"Uygulamayı Yükle"</span> veya <span className="font-black underline">"Ana Ekrana Ekle"</span> butonuna tıklayın. WebAPK indirmesi üst bildirim çubuğunuza anında düşecektir!
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-black text-neutral-800 uppercase tracking-wider flex items-center">
                         <Info className="w-4 h-4 text-amber-500 mr-1.5" /> Manuel Kurulum Kılavuzu
                       </span>
-                      <button 
-                        onClick={() => setShowGuideImmediately(false)}
-                        className="text-[10px] text-amber-500 hover:underline font-bold uppercase tracking-wider cursor-pointer"
-                      >
-                        ← Otomatik Ekrana Dön
-                      </button>
+                      {nativePromptAvailable && (
+                        <button 
+                          onClick={() => setShowGuideImmediately(false)}
+                          className="text-[10px] text-amber-500 hover:underline font-bold uppercase tracking-wider cursor-pointer"
+                        >
+                          ← Otomatik Ekrana Dön
+                        </button>
+                      )}
                     </div>
 
                     <p className="text-xs text-neutral-500 leading-relaxed font-medium">
-                      Cihazınız veya tarayıcınız otomatik kurulum penceresini henüz hazır hale getirmemiş. Aşağıdaki sekmelerden cihazınızı seçerek <span className="font-bold text-neutral-800">5 saniyede manuel kurulum</span> yapabilirsiniz:
+                      Aşağıdaki sekmelerden cihazınızı seçerek <span className="font-bold text-neutral-800">5 saniyede manuel kurulum</span> yapabilirsiniz:
                     </p>
 
                     {/* Device Selector Tabs */}

@@ -1436,15 +1436,15 @@ Bu doğru cevapların aynısını (veya çok yakın benzerlerini, aynı kavramı
     }
 
     const hasForeignLanguage = examType.includes('MİSYON');
-    // Yüzdelik hesaplaması olan sınavlar ve genel karma denemelerde "bölümlenmiş paket" uyarısı eklenir
-    const isMockExam = context?.trialType === 'GENERAL' || context?.trialType === 'BRANCH' || examType === 'MİSYON-MEMUR' || examType === 'MİSYON-AMIR' || examType === 'PAEM';
+    // Yüzdelik hesaplaması olan tam/branş denemelerinde "bölümlenmiş paket" uyarısı eklenir
+    const isMockExam = context?.trialType === 'GENERAL' || context?.trialType === 'BRANCH';
     const subsetInstruction = (isMockExam && context?.totalQuestions && context.totalQuestions > 20 && context.totalQuestions !== count && context.startIndex)
       ? `\n[!!! ÇOK KRİTİK PAKET UYARISI !!!]
       Toplam ${context.totalQuestions} soruluk denemenin ŞU AN SADECE ${context.startIndex}. ile ${context.startIndex + count - 1}. soruları arasındaki kısmı için tam ${count} adet soruyu üretiyorsun!
       ASLA ${count} adetten fazla veya eksik soru üretme!
       Müfredat yüzdeleri${hasForeignLanguage ? ' ve "İngilizce en sonda olacak" kuralları' : ''} ${context.totalQuestions} soruluk TAM SINAV içindir. Öğrencinin kafasını karıştırmamak için, şu anki paket aralığın hangi konulara denk geliyorsa SADECE o konulardan ${count} adet soru üret. 
       ${hasForeignLanguage ? `Örneğin; paket aralığın 1 ile 20 arasındaysa (İnsan Hakları ve Anayasa), GİDİP DE İNGİLİZCE VEYA TARİH ÜRETMEYECEKSİN!! İngilizce'yi YALNIZCA ${context.totalQuestions - 9} ile ${context.totalQuestions} numaraları arasına denk geldiğinde, o da tam 10 soru olarak üreteceksin.` : `Örneğin; paket aralığın 1 ile 20 arasındaysa, GİDİP DE 80. VEYA 90. SORULARIN KONULARINI ÜRETMEYECEKSİN!!`}` 
-      : `\n[!!! SORU SAYISI UYARISI !!!]\nÜreteceğin toplam soru sayısı KESİNLİKLE VE TAM OLARAK ${count} olmalıdır. Ne eksik ne fazla! Çoğu zaman kaynak metindeki/videodaki bilgiler tam ${count} soruluk veri barındırmayabilir. Eğer kaynak veri tükenirse sakın durma, KENDİ YAPAY ZEKA MÜFREDAT BİLGİNİ VE YETENEKLERİNİ KULLANARAK aynı konu bağlamında ve ÖSYM standartlarında soru üretmeye devam et ve sayıyı EKSİKSİZ şekilde ${count} adede tamamla!`;
+      : `\n[!!! SORU SAYISI UYARISI !!!]\nÜreteceğin toplam soru sayısı KESİNLİKLE VE TAM OLARAK ${count} olmalıdır. Ne eksik ne fazla! Kaynak metindeki bilgileri milimetrik ve derinlemesine inceleyerek soruları eksiksiz üret.`;
 
     const isLawOrPoliceCourse = 
       examType.includes('MİSYON') || 
@@ -1467,15 +1467,16 @@ Bu doğru cevapların aynısını (veya çok yakın benzerlerini, aynı kavramı
 
     const uniquenessSeed = Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).substring(2, 6).toUpperCase();
     
-    const selectionRule = isLawOrPoliceCourse 
+    const contentStr = content.trim();
+    const selectionRule = (isLawOrPoliceCourse && contentStr === "") 
       ? `Bu sefer başlangıç sorunu KESİNLİKLE "${randomStartLaw}" konusundan seç! Diğer soruları da o minvalde kimsenin aklına gelmeyen ikincil kanunlarla harmanla.` 
-      : `Bu sefer başlangıç sorunu için, verilen ders/bölüm içindeki en alışılagelmiş birinci konu yerine, o dersin daha az değinilen veya daha spesifik bir alt konusuyla başla! Diğer soruları da o minvalde kimsenin aklına gelmeyen detay konularla harmanla.`;
+      : `Kaynak metindeki ilk önemli kural veya detay ile başla ve metnin devamındaki konuları sırayla/harmanlayarak sorulara dönüştür.`;
 
     const uniquenessInstruction = `\n[!!! SİSTEM İZ NUMARASI VE ÇELİK HAFIZA SIFIRLAMASI !!!] 
 SİSTEM İZ NUMARASI (SYSTEM TRACE ID): [${uniquenessSeed}]. 
 BU NUMARAYI GÖRDÜĞÜN ANDA, BİR ÖNCEKİ ÜRETİMLERİNDE KULLANDIĞIN TÜM ŞABLONLARI ZİHNİNDEN SİL!
 - İNGİLİZCE ŞABLON REDDİ KURALI: Asla "The diplomat insisted that..." veya "Translate: Misyon koruma görevlileri..." gibi önceki denemelerde kullandığın gramer şablonlarını, isimleri veya birebir aynı cümle yapılarını tekrar etme. Farklı meslekler (ataşe, rehber, müsteşar vb.), farklı kelimeler ve yepyeni konu temaları uydur.
-- ALT KONU VE İLK SORU REDDİ KURALI (ŞOK ETKİSİ): Özellikle ilk sorulara (örneğin 1. soruya) ASLA en popüler / en çok bilinen giriş konuları ile başlama! ${selectionRule}${isLawOrPoliceCourse ? ' İdare hukuku veya Anayasa sorarken de aklına gelen İLK TİPİK alt konuyu REDDET (Örn: Her seferinde "İdari Vesayet", "Çekirdek Haklar" sormak). Bunlar yerine 3., 4. plana attığın çok farklı alt başlıklardan zorlayıcı sorular yaz!' : ''}
+- ALT KONU VE İLK SORU REDDİ KURALI (ŞOK ETKİSİ): Özellikle ilk sorulara (örneğin 1. soruya) ASLA en popüler / en çok bilinen giriş konuları ile başlama! ${selectionRule}${isLawOrPoliceCourse && contentStr === "" ? ' İdare hukuku veya Anayasa sorarken de aklına gelen İLK TİPİK alt konuyu REDDET (Örn: Her seferinde "İdari Vesayet", "Çekirdek Haklar" sormak). Bunlar yerine 3., 4. plana attığın çok farklı alt başlıklardan zorlayıcı sorular yaz!' : ''}
 - SENARYOLARI VE KİŞİLERİ DEĞİŞTİR: Daha önce kullandığın tüm standart kurgulardan kaçın. 
 Her yeni Sistem İz Numarası, kelime bazında ve alt başlık bazında %100 YEPYENİ ve EŞSİZ bir sınav demektir!`;
 
@@ -1483,17 +1484,25 @@ Her yeni Sistem İz Numarası, kelime bazında ve alt başlık bazında %100 YEP
       ? `\nDENEME TÜRÜ: GENEL DENEME (TAM SINAV FORMATI)\nTALİMAT: Bu bir yapay zeka genel denemesidir! Sadece tek bir konuya bağlı kalma. ${examType} sınavının orijinal yapısına ve müfredat dağılımına (örneğin KPSS ise; Tarih, Coğrafya, Vatandaşlık dengesi vb.) sadık kalarak, sanki gerçek bir sınav kitapçığındaki ardışık sorularmış gibi, farklı branşlardan/konulardan tam ${count} adet soruyu dengeli bir şekilde üret. ${subsetInstruction}\n\nGirilen kaynak metni veya bilgiyi genel bir 'çerçeve' olarak gör, bunu farklı branşlara uyarla.\n\nÖZEL KURAL (BAĞIMSIZ ÜRETİM): KPSS, ALES, DGS, TYT gibi sınavlarda Türkçe (Paragraf, Anlam Bilgisi), Sözel Mantık veya Sayısal Mantık branşlarından soru üretmen gerektiğinde kullanıcının kaynak metin vermesini BEKLEME! Kendi uzun, akademik ÖSYM tarzı okuma parçalarını, sözel mantık senaryolarını ve sayısal mantık örüntülerini tamamen baştan kurarak soruları üret.`
       : context?.trialType === 'BRANCH'
       ? `\nDENEME TÜRÜ: BRANŞ DENEMESİ\nTALİMAT: Seçilen dersin tüm konularını baştan sona kapsayan kapsamlı bir branş denemesi formatında tam ${count} soru üret. Sadece tek bir konuya değil, ilgili kursun/dersin tamamına yönelik tarama yap. ${subsetInstruction}\n\nÖZEL KURAL (BAĞIMSIZ ÜRETİM): Eğer bu branş denemesi Türkçe, Sözel Mantık veya Sayısal Mantık ile ilgiliyse, kullanıcının metin vermesini beklemeden kendi uzun okuma parçalarını, senaryolarını ve mantıksal verilerini ÖSYM tarzında tamamen baştan yaratarak soruları üret.` 
-      : `\nTALİMAT: Verilen metni veya içeriği analiz et ve o konudan tam ${count} adet ÖSYM standartlarında (KPSS vb.) çoktan seçmeli soru üret. [!!! ÇOK ÖNEMLİ !!!]: Soruyu sorarken KESİNLİKLE "Videodaki bilgilere göre", "Okunan metne göre", "Yukarıdaki dökümana göre" GİBİ İFADELER KULLANMA! Soru metnini bağımsız ve akademik bir ÖSYM sorusuymuş gibi doğrudan konuyu sorarak başlat. Eğer metin bir Paragraf sorusu değilse, öğrenci sorudaki bilgiyi sanki sıradan bir bilgi sorusu gibi kendi genel kültürüyle veya alan bilgisiyle çözecektir. ${subsetInstruction}`;
+      : `\nTALİMAT: Verilen metni veya içeriği analiz et ve o konudan tam ${count} adet ÖSYM/Sınav standartlarında çoktan seçmeli soru üret. [!!! ÇOK ÖNEMLİ !!!]: Soruyu sorarken KESİNLİKLE "Videodaki bilgilere göre", "Okunan metne göre", "Yukarıdaki dökümana göre" GİBİ İFADELER KULLANMA! Soru metnini bağımsız ve akademik bir sınav sorusuymuş gibi doğrudan konuyu sorarak başlat. ${subsetInstruction}`;
     const contextPrompt = context ? `KURS: ${context.courseTitle || ''}\nKONU: ${context.lessonTitle || ''}\n` : '';
     const stylePrompt = getStyleSpecificPrompt(context?.questionStyle || 'Karma / Mix');
     
     const isTurkish = (context?.courseTitle || '').toLocaleUpperCase('tr-TR').includes('TÜRKÇE') || (context?.lessonTitle || '').toLocaleUpperCase('tr-TR').includes('PARAGRAF');
     const turkishInstruction = isTurkish ? `\nALTIN KURAL (TÜRKÇE / PARAGRAF): Bu ders Türkçe veya Paragraf/Anlam Bilgisi ile ilgilidir. Üreteceğin soruların BÜYÜK BİR KISMI KESİNLİKLE ALES/KPSS/TYT tarzı UZUN OKUDUĞUNU ANLAMA (PARAGRAF) sorularından oluşmalıdır. Sadece dilbilgisi veya kısa soru sorma! Kaynak metin sadece kural veya kısa kelimeler içerse bile, sen o kuralları veya kavramları test eden uzun okuma parçalarını, diyalogları ve hikayeleri GEREKİRSE SIFIRDAN YAZIP onlara dayalı çoktan seçmeli sorular üretmelisin.` : '';
     
-    const contentStr = content.trim();
     const noContentInstruction = contentStr === "" 
       ? `\nÖNEMLİ BİLGİ: Kullanıcı herhangi bir kaynak metin yüklemedi. Senden tamamen kendi bilgi birikimine dayanarak, seçilen konularla ve formatla uyumlu orijinal sorular üretmen bekleniyor. Gerekirse uzun okuma parçaları, mantıksal senaryolar ve bağlamlar da dahil her şeyi SIFIRDAN KENDİN YAZACAKSIN!` 
-      : `\nKAYNAK METİN:\n${contentStr}\n\nLütfen sadece bu metne dayanarak ve metindeki bağlamı dışına çıkmadan öğretici sorular üret.`;
+      : `\n[!!! MUTLAK KAYNAK BAĞLILIĞI VE SIFIR DIŞ BİLGİ/HALÜSİNASYON KURALI !!!]
+Kullanıcı panoya/sisteme özel bir KAYNAK METİN / DÖKÜMAN yüklemiştir. Üreteceğin TÜM sorular YALNIZCA VE İSTİSNASIZ OLARAK bu kaynak metnin içeriğine, verilen maddelerine ve kurallarına dayanmak zorundadır!
+1. Kaynak metinde geçmeyen hiçbir dış kanun maddesini, dış bilgiyi, rakamı veya ilgisiz konuyu (Matematik, Tarih, Türkçe, başka kanunlar vb.) KESİNLİKLE soruya dönüştürmeyecek veya uydurmayacaksın.
+2. Seçilen Sınav Tipi (${examType}) ve Soru Stili sadece soruların zorluk derecesini, eleyicilik seviyesini, dilini, şık sayısını (${examType === 'LGS' || examType.startsWith('MİSYON') ? 4 : 5} seçenek) ve kalitesini belirler. Sınav tipi ne olursa olsun (PAEM, Misyon, KPSS vb.), sorulacak BİLGİ VE İÇERİK %100 YALNIZCA AŞAĞIDAKİ KAYNAK METİNDEN ÇIKARILACAKTIR.
+3. Kaynak metni başından sonuna kadar milimetrik olarak tara. Metindeki her bir cümleyi, fıkrayı, istisnai şartı ve detayı derinlemesine analiz ederek sorular üret.
+4. Kaynak metindeki bilgiler tükense veya kısa gelse bile dışarıdan başka ders/konu EKLEME! Bunun yerine kaynak metindeki kuralları farklı kurgularla, "hangisi söylenebilir/söylenemez", öncüllü (I, II, III) kalıplarla veya farklı olay senaryolarıyla SADECE O METNİ TEST EDECEK ŞEKİLDE derinleştirerek tam ${count} adet soru üret.
+
+KAYNAK METİN:
+${contentStr}
+`;
 
     const optionsCount = (examType === 'LGS' || examType.startsWith('MİSYON')) ? 4 : 5;
     const optionsLetters = optionsCount === 4 ? "(A, B, C, D)" : "(A, B, C, D, E)";
@@ -1517,7 +1526,7 @@ Her yeni Sistem İz Numarası, kelime bazında ve alt başlık bazında %100 YEP
         5. KAPSAMLI VE EKSİKSİZ TARAMA (HİÇBİR CÜMLEYİ KAÇIRMA): Kaynak metni başından sonuna kadar milimetrik olarak tara. Metindeki her bir cümleyi, üniteyi, konuyu ve detayı ayrı bir soruya dönüştür. İçerikteki her kavrama, her örneğe, her istisnaya mutlaka değin. Hiçbir bilgi kırıntısını es geçme.
         6. TEKRARA DÜŞME YASAĞI VE ÖZGÜNLÜK: Üreteceğin hiçbir soru bir diğerinin kopyası veya benzeri olmamalıdır! Farklı detaylardan, farklı açılardan ve farklı soru tiplerinden yararlan. Her sorunun numaralandırması ve konsepti tamamen eşsiz olmalı. Bir bilgiyi sorduysan, diğer bilgileri eşmeye devam et.
         7. SORU KALİTESİ VE ÇELDİRİCİLER: Kesinlikle tautolojik (kendi kendini cevaplayan) sorular sorma! Çeldiriciler (yanlış seçenekler) konuyla %100 doğrudan alakalı, çeldiriciliği güçlü ve mantıklı olmalıdır. Absürt veya bariz yanlış seçenekler uydurma.
-        8. 'explanation' alanı öğrencinin hatasını anlayacağı ve konuyu öğreneceği şekilde detaylı, samimi ve profesyonel bir dille çözüm yapmalıdır.
+        8. [!!! ÇÖZÜM VE AÇIKLAMA (EXPLANATION) MÜKEMMELLİK VE KANUN REFERANSI KURALI !!!]: 'explanation' (çözüm) alanı öğrenci için SON DERECE AÇIKLAYICI, ÖĞRETİCİ, NET VE DETAYLI olmalıdır. Sadece "A şıkkı doğrudur" deyip geçmek KESİNLİKLE YASAKTIR! Doğru cevabın neden doğru olduğunu, diğer seçeneklerin neden yanlış olduğunu öğrencinin konuyu kavramasını sağlayacak şekilde detaylandır. [KRİTİK KANUN / MEVZUAT MADDE VURGUSU]: Eğer kaynak metin bir kanun, yönetmelik veya mevzuat metni ise (veya yasal bir düzenlemeye dayanıyorsa), 'explanation' kısmında MUTLAKA VE TAVİZSİZ OLARAK ilgili kanun adı (varsa), MADDE NUMARASI (Örn: Madde 14) ve FIKRASI / BENDİ (Örn: 2. fıkrası, (a) bendi uyarınca...) açıkça yazılmalıdır! Öğrenci soruyu çözdükten sonra kaynak kanun metninden madde ve fıkrayı açıp doğrudan kontrol etmek isteyecektir, bu nedenle referans eksiksiz olmalıdır. (Örn: "İlgili Kanunun 12. maddesinin 3. fıkrası uyarınca... Bu nedenle doğru cevap C seçeneğidir.")
         9. ÜST DÜZEY FORMATLAMA: Soru kökünde yer alan kritik anahtar kelimeleri (yanlıştır, değildir, hangisidir, söylenemez, yapılamaz vb.) ve Romen rakamlı öncülleri (I-, II-, III-) mutlaka <b><u>...</u></b> etiketleri içine alarak (hem kalın hem altı çizili) döndür.
         10. GÖRSEL/ŞEKİLLİ VE AKADEMİK SORULAR: Sistem inline SVG haritalarını ve grafiklerini doğrudan render eder. COĞRAFYA veya TARİH soruları üretirken (özellikle görsel gerektiren veya harita/kronoloji içeren konularda) sorunun içine mutlaka son derece kaliteli, estetik ve detaylı bir SVG çizimi ekle. 
         - Coğrafya için; ülkenin veya bölgenin şekli, göller, dağlar, ok işaretleri, iklim bölgeleri veya koordinat çizgileri içeren, toprak/su tonlarında (parşömen #fbf6ec, deniz mavi, kara kahve) göz alıcı, profesyonel atlas kalitesinde harita çizimleri üret.
@@ -1830,7 +1839,7 @@ Aşağıdaki görselleri analiz ederek ve konuyu anlayarak toplam ${count} adet 
     5. Konu dışına çıkıp alakasız sorular ÜRETME. Eğer görselle alakalı matematik sorusu ise direkt görsele odaklan. Görseldeki tüm verileri (sayılar, denklem, metin, geometri) TEK TEK İNCELE. Biri dahi eksik olursa soru çözülemez!
     6. 'difficulty' alanı 1 ile 5 arasında olmalıdır (1: Çok Kolay, 3: Orta, 5: Çok Zor). Ürettiğin zorluk derecelerini kararlı dağıt.
     7. SORU KALİTESİ VE ÇELDİRİCİLER: Kesinlikle tautolojik (kendi kendini cevaplayan) sorular sorma! Çeldiriciler (yanlış seçenekler) konuyla %100 doğrudan alakalı, çeldiriciliği güçlü ve mantıklı olmalıdır. Absürt veya bariz yanlış seçenekler uydurma.
-    8. 'explanation' alanı öğrencinin hatasını anlayacağı ve konuyu öğreneceği şekilde detaylı, öğretici ve samimi bir dille çözüm yapmalıdır.
+    8. [!!! ÇÖZÜM VE AÇIKLAMA (EXPLANATION) MÜKEMMELLİK VE KANUN REFERANSI KURALI !!!]: 'explanation' (çözüm) alanı öğrenci için SON DERECE AÇIKLAYICI, ÖĞRETİCİ, NET VE DETAYLI olmalıdır. Sadece "A şıkkı doğrudur" deyip geçmek KESİNLİKLE YASAKTIR! Doğru cevabın neden doğru olduğunu, diğer seçeneklerin neden yanlış olduğunu öğrencinin konuyu kavramasını sağlayacak şekilde detaylandır. [KRİTİK KANUN / MEVZUAT MADDE VURGUSU]: Eğer kaynak görsel/doküman bir kanun, yönetmelik veya mevzuat metni içeriyorsa, 'explanation' kısmında MUTLAKA VE TAVİZSİZ OLARAK ilgili kanun adı (varsa), MADDE NUMARASI (Örn: Madde 14) ve FIKRASI / BENDİ (Örn: 2. fıkrası, (a) bendi uyarınca...) açıkça belirtilmelidir! Öğrenci kontrol etmek isteyecektir, bu nedenle referans eksiksiz olmalıdır.
     9. ÜST DÜZEY FORMATLAMA: Soru kökünde yer alan kritik anahtar kelimeleri (yanlıştır, değildir, hangisidir, söylenemez, yapılamaz vb.) ve Romen rakamlı öncülleri (I-, II-, III-) mutlaka <b><u>...</u></b> etiketleri içine alarak (hem kalın hem altı çizili) döndür.
     10. GÖRSEL/ŞEKİLLİ VE AKADEMİK SORULAR: Sistem inline SVG haritalarını ve grafiklerini doğrudan render eder. COĞRAFYA veya TARİH soruları üretirken (özellikle görsel gerektiren veya harita/kronoloji içeren konularda) sorunun içine mutlaka son derece kaliteli, estetik ve detaylı bir SVG çizimi ekle. 
     - Coğrafya için; ülkenin veya bölgenin şekli, göller, dağlar, ok işaretleri, iklim bölgeleri veya koordinat çizgileri içeren, toprak/su tonlarında (parşömen #fbf6ec, deniz mavi, kara kahve) göz alıcı, profesyonel atlas kalitesinde harita çizimleri üret.
@@ -2082,6 +2091,7 @@ ${scheduleLines.join("\n\n")}
 }
 
 function getExamSpecificPrompt(examType: string, context?: any, count?: number): string {
+  const isMockExam = context?.trialType === 'GENERAL' || context?.trialType === 'BRANCH';
   const today = new Date();
   const currentDateStr = today.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' });
   const genericDeepAnalysis = `\n[!!! ÖSYM VE PAEM ESASLI ÜRETEÇ FİLTRESİ / KOD ADI: DEDEKTÖR GÜCÜ !!!]
@@ -2133,17 +2143,15 @@ Eğer bu testlerden tek biri dahi geçemiyorsa, soruyu sunmadan önce arka pland
         Soruları hazırlarken ÖSYM/EGM mantığını kullan:
         1. Öncüllü Sorular: Sık sık I, II, III şeklinde öncüller verip "Yukarıdakilerden hangileri doğrudur/yanlıştır?" (Yalnız I, I ve II vb.) tarzı sorular üret.
         2. Ters Köşe/Olumsuz Kök: "Aşağıdakilerden hangisi söylenemez?", "hangisi ilgili kanuna göre yanlıştır?", "hangisi dışta kalır?" tarzı dikkat ölçen çeldiricili sorular sor.
-        3. Bilgi ve Muhakeme Harikası: Adayların ezberini ve mantığını aynı anda zorlayan, derinlemesine sorular üret. Daima "Bu konu başlığı/detayı gerçek sınavda potansiyel bir soru mudur?" diye düşünerek en olası ve kaliteli içerikleri seç.
-        4. CEVABI AÇIK EDEN İPUÇLARI YASAK: Özellikle "Kronolojik Sıralama" veya öncüllü olay/tarih sorularında, öncülün yanına asla olayın veya kanunun GERÇEKLEŞTİĞİ YILI (Örn: I. Saltanatın Kaldırılması (1922)) PARANTEZ İÇİNDE YAZMA! Öğrencinin soruyu çözerken yılları kendisinin hatırlaması gerekir. Sorunun metninde veya şıklarda cevabı ele veren hiçbir ekstra ipucu bırakma.
-
-        - İnsan Hakları (1-10): DİKKAT! Her sınavın 1. sorusunda "kişi dokunulmazlığı" veya "yaşama hakkı" sorma alışkanlığından KESİNLİKLE VAZGEÇ! İnsan hakları hukuku, uluslararası örgütler (BM, Avrupa Konseyi vb.), insan hakları sözleşmeleri (AİHS, İHAS vb.), AİHM yapısı ve komiteleri, 1./2./3. kuşak haklar, koruyucu/isteme hakları, anayasal haklar gibi ÇOK GENİŞ bir yelpazeden RASTGELE ve FARKLI konular seç.
-        - Anayasa ve İdare Hukuku (11-20): Anayasa mevzuatı ve İdare hukukunun tüm konularını kapsa. Sadece "TBMM toplanma/karar sayısı" gibi klişe konularla sınırlı kalma; mahalli idareler, yönetmelikler, memur disiplin hukuku gibi farklı konuları da dönüşümlü olarak sor.
-        - Polisi İlgilendiren Mevzuat (21-40): AŞAĞIDAKİ LİSTEYİ DÖNÜŞÜMLÜ KULLAN! Öğrenci yeni bir deneme ürettiğinde, önceki denemesinde sormadığın kanunlardan/yönetmeliklerden soru seç. Sadece ETK ve PVSK ile sınırlı kalma! Çeşitli kanunlardan (3201 ETK, 2559 PVSK, 7068 Genel Kolluk Disiplin, 5271 CMK, 5237 TCK, 2918 Karayolları Trafik, 6136 Ateşli Silahlar, 6284 Ailenin Korunması, 2911 Toplantı ve Gösteri, 3713 Terörle Mücadele, 5607 Kaçakçılık, 5326 Kabahatler, Yakalama/Gözaltına Alma Yön., Adli/Önleme Aramaları Yön.) 20 soruluk homojen bir dağılım yap. Disiplin cezalarının süreleri, itiraz merci/süreleri, arama/el koyma şartları gibi teknik maddelerden zorlayıcı sorular sor.
-        - Atatürk İlkeleri ve İnkılâp Tarihi (41-50): Osmanlı'nın son dönemi, Millî Mücadele ve Cumhuriyet dönemi (Eşleştirme, "hangisi diğerlerinden önce/sonra olmuştur", ilkelerle yapılan inkılapların çapraz eşleştirmeleri).
-        - Protokol Bilgisi (51-60): Protokol, nezaket ve adap kurallarının tamamını tara (A tipi/B tipi tören farkları, ast-üst ilişkisinde kesin adap kuralları, resmi araç oturma sıralarını senaryolaştırarak sor).
-        - Silah Bilgisi (61-80): Silah kimyası, mekaniği ve balistiğini kapsayan tüm silah bilgisini tara (iğneli/horozlu tertibat, dış/iç balistik faktörleri, "çerçeve üzerinde hangisi bulunmaz" tarzı parça tespitleri).
-        - Güncel ve Kültürel Konular (81-90): Sınav komisyonunun bakış açısıyla TAM OLARAK Misyon Koruma kültür/güncel soruları üret. Türkiye ve Dünya coğrafyası, uluslararası kuruluşlar, önemli tarihi/kültürel miraslar ve UNESCO listeleri bağlamında Genel Kültür soruları ile birlikte; DİKKAT: ŞU AN KESİNLİKLE VE RESMEN 2026 YILINDAYIZ! 2024, 2025 ve 2026 yıllarındaki en güncel gelişmeleri, spor müsabakalarını, NATO/BM zirvelerini, teknolojik hamleleri sormalısın. PAEM, MİSYON ve KPSS sınavlarında güncel bilgilerin tarihsel doğruluğu hayati önem taşır. Yarı yarıya genel kültür ve güncel olaylar dengesi kur.
-        - Yabancı Dil (91-100): YALNIZCA ŞU KADAR: Eğer 91-100. soruları içeren bir paketi üretiyorsan, İNGİLİZCE soracaksın. İNGİLİZCE ASLA 10 SORUDAN FAZLA VE 91'DEN ÖNCE OLAMAZ. 10 sorunun dağılımı: Gramer/Kelime/Bağlaç (3-4 soru), Diyalog tamamlama (1-2 soru), Çeviri EN-TR ve TR-EN (1-2 soru) VE MUTLAKA 1 adet uzun OKUMA PARÇASI (Reading) ve buna bağlı 2-3 adet anlama sorusu.`;
+        3. Bilgi ve Muhakeme Harikası: Adayların ezberini ve mantığını aynı anda zorlayan, derinlemesine sorular üret.
+        - İnsan Hakları (1-10): DİKKAT! Her sınavın 1. sorusunda "kişi dokunulmazlığı" veya "yaşama hakkı" sorma alışkanlığından KESİNLİKLE VAZGEÇ!
+        - Anayasa ve İdare Hukuku (11-20): Anayasa mevzuatı ve İdare hukukunun tüm konularını kapsa.
+        - Polisi İlgilendiren Mevzuat (21-40): AŞAĞIDAKİ LİSTEYİ DÖNÜŞÜMLÜ KULLAN!
+        - Atatürk İlkeleri ve İnkılâp Tarihi (41-50): Osmanlı'nın son dönemi, Millî Mücadele ve Cumhuriyet dönemi.
+        - Protokol Bilgisi (51-60): Protokol, nezaket ve adap kurallarının tamamını tara.
+        - Silah Bilgisi (61-80): Silah kimyası, mekaniği ve balistiğini kapsayan tüm silah bilgisini tara.
+        - Güncel ve Kültürel Konular (81-90): Sınav komisyonunun bakış açısıyla Misyon Koruma kültür/güncel soruları üret.
+        - Yabancı Dil (91-100): Yabancı Dil sadece 91-100 arasında sorulmalıdır.`;
 
   const hasForeignLanguage = examType.includes('MİSYON');
   const exactBatchScheduleStr = (context?.startIndex && count) 
@@ -2153,15 +2161,19 @@ Eğer bu testlerden tek biri dahi geçemiyorsa, soruyu sunmadan önce arka pland
   const batchWarning = (context?.startIndex && count) 
     ? `\n[KIRMIZI ALARM - HASSAS MATEMATİKSEL PAKET KURALI]
 Şu an ${context.totalQuestions || 100} soruluk KOCA BİR DENEMENİN sadece ${context.startIndex} - ${context.startIndex + count - 1} SORU NUMARALARI ARASINDAKİ (${count} adetlik) bölümünü üretiyorsun! 
-SADECE BU ARALIĞIN İÇİNE DÜŞEN DERSLERİ, MÜFREDATTAKİ SORU SAYISINA DENK GELECEK KUSURSUZ BİR MATEMATİKLE ÜRETMEK ZORUNDASIN.
-${exactBatchScheduleStr}
-${hasForeignLanguage ? "Eğer bu aralık (örneğin 1-20 arası) Yabancı Dil'i (91-100) İÇERMİYORSA, KESİNLİKLE YABANCI DİL (İNGİLİZCE) SORUSU ÜRETMEYECEKSİN!! Yabancı dil sadece ve sadece 91. ile 100. sorular arasında üretilmelidir ve TAM OLARAK 10 sorudur. Aralığın dışındaki derslere ASLA atlama!" : "Aralığın dışındaki derslere ASLA atlama!"}`
-    : `\nDİKKAT: Ürettiğin soruları JSON dizisine EKLERKEN KESİNLİKLE yukarıdaki soru numarası sırasına (ders bloklarına) uymalısın. KARIŞIK VEYA ZİG-ZAG BİR SIRA İLE ÜRETMEMELİSİN. Toplam tam ${count || context?.totalQuestions || '*belirtilen*'} soru üret.${hasForeignLanguage ? " Yabancı Dil (İngilizce vb.) soruları ASLA 10 soruyu geçemez ve mutlaka son 10 soru olmalıdır." : ""}`;
+${exactBatchScheduleStr}`
+    : `\nDİKKAT: Ürettiğin soruları JSON dizisine EKLERKEN KESİNLİKLE yukarıdaki soru numarası sırasına uymalısın.`;
 
   switch (examType) {
     case 'KPSS':
+      if (!isMockExam) {
+        return `KPSS (Kamu Personel Seçme Sınavı) Standartlarında: Teknik bilgiye dayalı, ÖSYM standartlarında çeldiricileri güçlü 5 seçenekli sorular hazırla. Öncüllü (I-II-III) ve "Yalnız I, I ve II" gibi karmaşık muhakeme sorularına ağırlık ver.${legislativeInstruction}${genericDeepAnalysis}`;
+      }
       return `KPSS (Kamu Personel Seçme Sınavı) formatında; teknik bilgiye dayalı, ÖSYM standartlarında çeldiricileri güçlü sorular hazırla. Öncüllü (I-II-III) ve "Yalnız I, I ve II" gibi karmaşık muhakeme sorularına ağırlık ver. Ayrıca bağlam temelli (hikayeleştirilmiş veya bir metne/örneğe dayalı) soruları da kesinlikle sürece dahil et; ÖSYM son yıllarda bu tarz bağlam temelli muhakeme sorularını da sormaktadır. Bilgi: KPSS GY-GK testi toplam 120 sorudan oluşur.${genericDeepAnalysis}`;
     case 'MİSYON-MEMUR':
+      if (!isMockExam) {
+        return `Emniyet Misyon Koruma POLİS MEMURU Sınav Standartları: Soru dili ve kalitesi Misyon Koruma sınavı ciddiyetinde olmalıdır. Sorular tam 4 seçenekli (A, B, C, D) olmalı, çeldiriciler güçlü ve eleyici olmalıdır. Öncüllü (I, II, III) ve 'hangisi söylenemez/değildir/yanlıştır' tipi sorular kullanılmalıdır.${legislativeInstruction}${genericDeepAnalysis}`;
+      }
       return `Emniyet Misyon Koruma POLİS MEMURU (100 Soruluk Tam Deneme Dağılımı):
         1-10. Sorular: İnsan Hakları (%10)
         11-20. Sorular: Anayasa ve İdare Hukuku (%10)
@@ -2174,9 +2186,12 @@ ${hasForeignLanguage ? "Eğer bu aralık (örneğin 1-20 arası) Yabancı Dil'i 
         ${misyonSubjectDetails}
         ${batchWarning}
         
-        İNGİLİZCE ÇÖZÜM KURALI: İngilizce (Yabancı dil) sorularının "explanation" (çözüm) kısmı KESİNLİKLE Türkçe olarak, çok öğretici bir dille yazılmalıdır. Çözümde sadece doğru cevabı açıklamakla kalma, sorudaki ve şıklardaki BİLİNMESİ GEREKEN ÖNEMLİ KELİMELERİ ve anlamlarını da listeleyerek belirt.
-        Soruları tam olarak belirtilen MÜFREDAT SIRASIYLA ve MEMUR ZORLUK tarzında hazırla. ÖSYM ve EGM'nin klasikleşmiş 'öncüllü (I, II, III)' numaralandırmalı sorularına ve 'hangisi değiştirilmiştir/değildir/yanlıştır' gibi olumsuz soru köklerine ağırlık ver.${legislativeInstruction}${genericDeepAnalysis}`;
+        İNGİLİZCE ÇÖZÜM KURALI: İngilizce (Yabancı dil) sorularının "explanation" (çözüm) kısmı KESİNLİKLE Türkçe olarak, çok öğretici bir dille yazılmalıdır.
+        Soruları tam olarak belirtilen MÜFREDAT SIRASIYLA ve MEMUR ZORLUK tarzında hazırla.${legislativeInstruction}${genericDeepAnalysis}`;
     case 'MİSYON-AMIR':
+      if (!isMockExam) {
+        return `Emniyet Misyon Koruma AMİR (Komiser/Emniyet Müdürü) Sınav Standartları: Amir/yönetici düzeyinde DAHA ZOR, mevzuat ve konu inceliklerini sorgulayan tarzda 4 seçenekli (A, B, C, D) sorular hazırla. Öncüllü (I, II, III) ve 'hangisi söylenemez/yanlıştır' tipi soruları mutlak suretle kullan.${legislativeInstruction}${genericDeepAnalysis}`;
+      }
       return `Emniyet Misyon Koruma AMİR (Komiser/Emniyet Müdürü) (100 Soruluk Tam Deneme Dağılımı):
         1-10. Sorular: İnsan Hakları (%10)
         11-20. Sorular: Anayasa ve İdare Hukuku (%10)
@@ -2189,37 +2204,28 @@ ${hasForeignLanguage ? "Eğer bu aralık (örneğin 1-20 arası) Yabancı Dil'i 
         ${misyonSubjectDetails}
         ${batchWarning}
         
-        İNGİLİZCE ÇÖZÜM KURALI: İngilizce (Yabancı dil) sorularının "explanation" (çözüm) kısmı KESİNLİKLE Türkçe olarak, çok öğretici bir dille yazılmalıdır. Çözümde sadece doğru cevabı açıklamakla kalma, sorudaki ve şıklardaki BİLİNMESİ GEREKEN ÖNEMLİ KELİMELERİ ve anlamlarını da listeleyerek belirt.
-        Soruları tam olarak belirtilen MÜFREDAT SIRASIYLA ve AMİR/YÖNETİCİ düzeyinde DAHA ZOR, mevzuatın inceliklerini sorgulayan tarzda hazırla. Öncüllü (I, II, III) ve 'hangisi söylenemez/yanlıştır' tipi soruları mutlak suretle kullan.${legislativeInstruction}${genericDeepAnalysis}`;
+        İNGİLİZCE ÇÖZÜM KURALI: İngilizce (Yabancı dil) sorularının "explanation" (çözüm) kısmı KESİNLİKLE Türkçe olarak, çok öğretici bir dille yazılmalıdır.
+        Soruları tam olarak belirtilen MÜFREDAT SIRASIYLA ve AMİR/YÖNETİCİ düzeyinde DAHA ZOR hazırla.${legislativeInstruction}${genericDeepAnalysis}`;
     case 'PAEM':
+      if (!isMockExam) {
+        return `PAEM (İlk Derece Amirlik Eğitimi Yazılı Sınavı Standartları): Soru dili ve kalitesi PAEM rütbe terfi sınavı ciddiyetinde olmalıdır. Soru kökleri ve çeldiriciler amir/yönetici adayı düzeyinde zorlayıcı, eleyici, çeldiricileri güçlü, teknik ve mevzuat/konu inceliklerini sorgulayan yapıda olmalıdır. Öncüllü (I-II-III), olumsuz soru köklerine (değildir/yanlıştır) ve 'explanation' (çözüm) kısmında mevzuat dayanağına/maddesine açıkça yer verilmelidir.${legislativeInstruction}${genericDeepAnalysis}`;
+      }
       return `PAEM (İlk Derece Amirlik Eğitimi Yazılı Sınavı) (100 Soruluk KUSURSUZ Deneme Müfredatı ve Dağılım Matrisi):
-        - 1-10. Sorular: Polis Meslek Mevzuatı (%10) [3201 Emniyet Teşkilat Kanunu, 2559 PVSK, 7068 Kolluk Disiplin, 657 DMK Memur Disiplin ve Görevden Uzaklaştırma, 4982 Bilgi Edinme, 3071 Dilekçe Hakkı, 6222 Sporda Şiddet, 2935 Olağanüstü Hal Kanunu, 3628 Mal Bildirimi, 6698 KVKK, 7315 Güvenlik Soruşturması ve Arşiv Araştırması, 6136 Ateşli Silahlar, 5726 Sınır-Tanık Koruma, 3713 TMK, 2911 Toplantı ve Gösteri Yürüyüşleri Kanunu, 5395 Çocuk Koruma Kanunu, 5326 Kabahatler Kanunu, Adli Kolluk Yönetmeliği, Yakalama/Gözaltı Yönetmeliği, Adli ve Önleme Aramaları Yönetmeliği.]
-        - 11-20. Sorular: Ceza Muhakemesi Hukuku (CMK) (%10) [Koruma Tedbirleri, Soruşturma/Kovuşturma Evreleri, Gözaltı/Tutuklama Süreçleri ve Kanun Yolları, İfade/Sorgu, Arama, Tanıklık, İddianamenin İade Rejimi.]
-        - 21-30. Sorular: Ceza Hukuku (SADECE 5237 Sayılı Türk Ceza Kanunu - TCK Genel ve Özel Hükümler) (%10) [Sadece 5237 sayılı Türk Ceza Kanunu (TCK)! Kast/Taksir Teorisi, Kusurluluğu Kaldıran Sebepler, Hukuka Uygunluk Nedenleri, Teşebbüs, İştirak, İçtima ve TCK'daki Suç Tipleri. Terörle Mücadele Kanunu (3713), PVSK, ETK gibi özel mevzuatlar kesinlikle sorulamaz, onlar 1-10 arasındadır!]
-        - 31-40. Sorular: Anayasa Hukuku (%10) [Temel Haklar, Yasama Dokunulmazlığı ve Görevleri, Yürütme Organı/Cumhurbaşkanlığı Makamı ve Kararnameleri, Yargı Rejimi/AYM Norm Denetimi, Savaş/OHAL Rejimi.]
-        - 41-50. Sorular: İdare Hukuku & İdari Yargılama Usulü Kanunu (İYUK) (%10) [Yürütmenin Durdurulması Rejimi, Zımni Ret/İdari Başvuru Usulü, Kamu Tüzel Kişiliği, Danıştay Yapısı ve Kanunu, İkamet/Dava Açma Süreleri, İdari İşlemin Unsurları, İdari Vesayet/Hiyerarşi Farkı, İdari Sözleşmeler, Hizmet Kusuru ve Sorumluluk.]
-        - 51-60. Sorular: İnsan Hakları Hukuku & Teoriler (%10) [AİHS ve Kısıtlama Rejimi, AİHM Bireysel Başvuru Usulleri, John Locke/Montesquieu Siyasi Teorileri, Jellinek Hak Tasnifi (Pozitif, Negatif, Aktif Statü Hakları), Uluslararası Sözleşmeler, TİHEK/Ombudsmanlık Yapısı, Çekirdek/Dokunulmaz Haklar.]
-        - 61-70. Sorular: Atatürk İlkeleri ve İnkılap Tarihi (%10) [Milli Mücadele, Gümrü/Kars Muharebe ve Antlaşmaları, Lozan Barış Antlaşması, Kronolojik İnkılap Sıralamaları, Atatürk İlkeleri ve Eşitlik Rejimi.]
-        - 71-77. Sorular: Genel Kültür ve Güncel Bilgiler (%7) [Türkiye ve Dünya coğrafyası, harita bilgisi, UNESCO mirasları, uluslararası teşkilatlar ile birlikte içinde bulunduğumuz ${new Date().getFullYear()} yılı ve yakın dönemdeki küresel gelişmeler, NATO/BM genişlemeleri, yerli savunma sanayii ve askeri teknolojiler (KAAN, TCG Anadolu, vb.), uzay, bilim ve olimpiyatlar.]
-        - 78-81. Sorular: Türkçe (%4) [Deyim Anlam Eşleşmeleri, Mecaz/Akıcılık, Paragraf Analizi, ve en önemlisi ANLATIM BOZUKLUĞU SORULARI (Anlatım bozukluğu sorularında soru kökü ve seçenekler %100 dilbilgisi yönünden tutarlı ve kusursuz olmalıdır; doğru cevapta çok net bir mantıksal ya da dilbilgisel bozukluk yer alırken, diğer 4 çeldirici kesinlikle kurallara tam uymalıdır.)]
-        - 82-90. Sorular: Sözel Mantık (%9) [DİKKAT: Toplamda 3 bağımsız senaryodan oluşur. Her bir senaryo için tam olarak 3'er soru (örneğin 82-84, 85-87, 88-90) ardışık üretilir. Senaryolar; turnuvalardaki eşleşmeler, mülakatlardaki sıralamalar, poliklinik muayene ve tahlil sayıları gibi çoklu değişken içeren ve üst düzey muhakeme gücü gerektiren yapılarda olmalıdır.]
-        - 91-100. Sorular: Matematik ve Sayısal Mantık (%10) [DİKKAT: İleri matematik (Türev, integral vb.) kesinlikle yasaktır! Sadece ÖSYM düzeyinde; Hız, Yüzde, Kâr/Zarar ve Saat gibi pratik problemler, Kutu/Diyagram yerleştirme işlemleri, Şifreleme/Sembol Eşleşmeleri, Daire Grafiği ve Sayı Dizisi Örüntüleri bulunmalıdır. ÖNEMLİ MATEMATİK KURALI: Üreteceğin matematik ve sayısal mantık sorularının seçeneklerini (options) ASLA boş bırakma! '12', '%20', '45 km' gibi mutlaka metin formatında dolu cevap şıkları üret!]
-
-        [!!! ÖNEMLİ - DİNAMİK MÜFREADAT GENİŞLİĞİ VE MATEMATİKSEL ÖNLEMLER !!!]:
-        1. DİNAMİK MÜFREDAT KAPSAMI GÜVENCESİ: Yukarındaki köşeli parantezler [...] içerisinde verilen konular ve mevzuatlar SADECE örnekleştirici anahtar kavramlardır ve kesinlikle kısıtlayıcı bir sınır değildir! Her ders (Polis Mevzuatı, CMK, TCK, Anayasa, İdare, İnsan Hakları, Tarih), o disiplinin TÜM akademik ve mevzuat kapsamını temsil eder. Her farklı deneme üretiminde, bu örnekler dışında kalan diğer tüm kanun hükümleri, farklı suç tipleri, koruma tedbirleri ve anayasal maddeler dinamik olarak kapsama dahil edilmeli, farklı denemeler tamamen farklı ve zengin konulardan harmanlanmalıdır.
-        2. BATCH/PAKET UYUMU MATEMATİKSEL ÖNLEMİ: Bölünmüş soru paketlerinde (örneğin 1-20 arası, ya da 21-40 arası paketi) üretilen soruların ait olduğu ders ve soru numarası aralıkları tam bir matematiksel disiplinle eşleşmelidir. Soru numarası kayması, dersler arası atlama veya kesilme olmamalıdır.
-        3. SÖZEL MANTIK BÜTÜNLÜĞÜ: 82-90 arasındaki Sözel Mantık senaryoları tam 3'er adet ardışık ilişkili soru grubu (82-84, 85-87, 88-90) olarak kurgulanmalıdır. Eğer paket sınırı bu aralıkların birini bölüyorsa, o paketin başladığı indekse göre senaryo ve soruları mantıksal veri kaybı yaşatılmadan tam entegre edilmelidir.
-
-        [!!! SINAV KOMİSYONU BAŞKANI PRESTİJ KURALLARI (MEVZUAT DAĞILIMI) !!!]:
-        1. MEVZUAT DAĞILIMI: Polis mevzuatı sorularını (1-10) her denemede aynı sırayla sorma. PVSK, ETK, 7068 vb. kanunları ve yönetmelikleri karıştırarak her denemede özgün ve şaşırtıcı bir sıralamada sun.
-        2. BOLD VE ALTI ÇİZİLİ FORMATLAMA (ZORUNLU): Soruların köklerinde yer alan tüm ve her türlü kritik/olumsuz sınav anahtar kelimelerini (yanlıştır, değildir, hangisidir, söylenemez, yapılamaz, ulaşılamaz, uyuşmaktadır vb.) ve Romen rakamlı öncülleri (I-, II-, III-) mutlaka ve tavizsiz olarak <b><u>...</u></b> etiketleri içerisine (hem kalın hem de altı çizili olacak biçimde: <b><u>yanlıştır</u></b>, <b><u>değildir</u></b>, <b><u>I-</u></b>, <b><u>II-</u></b>, <b><u>III-</u></b> şeklinde) eklemelisin!
-        3. EKSİKSİZLİK VE KESİNTİSİZLİK: Şıklar asla yarıda kesilmemelidir. Soruları TCK, CMK ve Anayasa hükümlerini eksiksiz, atlamasız sığdıracak şekilde mükemmel bir JSON formatında tamamla.
-        4. SIRÇA AKADEMİ KALİTELİ ÇÖZÜMLER (ÇOK KRİTİK): Kanun, yönetmelik veya uluslararası sözleşmeler içeren tüm sorularda çözüm (explanation) kısmının en başında MUTLAKA ilgili mevzuatın adı, madde numarası ve varsa fıkrası (Örn: "5271 sayılı Ceza Muhakemesi Kanunu m. 91/2 uyarınca...") açık ve net bir şekilde belirtilecek, ardından da öğrencinin konuyu derinlemesine kavramasını sağlayacak akılda kalıcı, pratik ve pedagojik ek açıklamalar yazılacaktır.
-        5. DOĞRULUK VE İTİRAF YASAĞI: Soru kalitesinden ödün verme, çözülemez/eksik veri içeren mantık çöküşü sorma. Sözel ve sayısal mantık ispatlarını (Aşama 1, Aşama 2 şeklinde) ikna edici şekilde çözüme ekle. Çözümlerinde asla kendi sorunun hatalı olduğunu belirten itiraflar yapma.
+        - 1-10. Sorular: Polis Meslek Mevzuatı (%10)
+        - 11-20. Sorular: Ceza Muhakemesi Hukuku (CMK) (%10)
+        - 21-30. Sorular: Ceza Hukuku (SADECE 5237 Sayılı Türk Ceza Kanunu - TCK) (%10)
+        - 31-40. Sorular: Anayasa Hukuku (%10)
+        - 41-50. Sorular: İdare Hukuku & İdari Yargılama Usulü Kanunu (İYUK) (%10)
+        - 51-60. Sorular: İnsan Hakları Hukuku & Teoriler (%10)
+        - 61-70. Sorular: Atatürk İlkeleri ve İnkılap Tarihi (%10)
+        - 71-77. Sorular: Genel Kültür ve Güncel Bilgiler (%7)
+        - 78-81. Sorular: Türkçe (%4)
+        - 82-90. Sorular: Sözel Mantık (%9)
+        - 91-100. Sorular: Matematik ve Sayısal Mantık (%10)
         
         ${batchWarning}
         
-        Soruları tam olarak belirtilen MÜFREDAT SIRASIYLA ve AMİR/YÖNETİCİ düzeyinde DAHA ZOR, mevzuatın inceliklerini sorgulayan tarzda hazırla. Rütbe terfi sınavı ciddiyetinde profesyonel ve güncel sorular hazırla.${legislativeInstruction}${genericDeepAnalysis}`;
+        Soruları tam olarak belirtilen MÜFREDAT SIRASIYLA ve AMİR/YÖNETİCİ düzeyinde DAHA ZOR hazırla.${legislativeInstruction}${genericDeepAnalysis}`;
     case 'YDS':
       return `YDS/YÖKDİL düzeyinde; ileri seviye akademik kelime bilgisi, bağlaçlar, preposition/phrasal verb, cloze test, cümle tamamlama, çeviri, anlamı bozan cümleyi bulma ve paragraf analizi odaklı İngilizce sorular hazırla. Çeldiriciler arasındaki anlam farkları çok ince ve ÖSYM YDS mantığına %100 uyumlu olmalı. Bilgi: YDS sınavı 80 sorudan oluşur.${genericDeepAnalysis}`;
     case 'YDT':
@@ -2254,7 +2260,25 @@ ${hasForeignLanguage ? "Eğer bu aralık (örneğin 1-20 arası) Yabancı Dil'i 
 }
 
 function getStyleSpecificPrompt(styleName: string): string {
-  if (styleName.includes('Yeni Nesil') || styleName.includes('NEW_GEN') || styleName.includes('MIX')) {
+  if (styleName.includes('Karma') || styleName.includes('Mix') || styleName.includes('MIX')) {
+    return `\n*** DİKKAT: KESİN SORU TARZI KURALI (KARMA / MIX - ZENGİN VE DENGELİ SORU TİPİ HARMANI) ***
+SEÇİLEN SORU TARZI: Karma / Mix (Tüm Soru Tarzlarının Zengin ve Dengeli Karışımı)
+TALİMAT: Soruları TEK BİR SORU TİPİNE SIKIŞTIRMA! Karma seçeneğinde sınavın ve müfredatın gerektirdiği TÜM SORU TARZLARIMIZI dengeli bir şekilde harmanlayarak üret.
+
+ÖNEMLİ SORU TARZI DAĞILIM DENGESİ:
+1. ÖNCÜLLÜ SORULAR (ÇOK ÖNEMLİ & AĞIRLIKLI - TESTİN EN AZ %30 - %40'I ÖNCÜLLÜ OLMALIDIR):
+   - Sık sık I, II, III Romen rakamlı öncüller verip "Yukarıdakilerden hangisi/hangileri doğrudur / yanlıştır / ilgili kanuna göre yer alır?" (A) Yalnız I, B) Yalnız II, C) I ve II, D) II ve III, E) I, II ve III) kalıbında zengin öncüllü sorular kurgula. Öğrenciler Karma testlerde bolca öncüllü soru görmek ister!
+2. VAKA / SENARYO / OLAY ÖRGÜSÜ SORULARI (%20-%30):
+   - Somut kurgusal durumlar, günlük olaylar veya olay üzerindeki uygulamaları soran senaryo soruları.
+3. OLUMSUZ KÖK / TERS KÖŞE SORULARI (%20):
+   - "Aşağıdakilerden hangisi <b><u>söylenemez</u></b>?", "hangisi <b><u>değildir</u></b>?", "hangisi <b><u>yanlıştır</u></b>?" gibi dikkat ölçen çeldiricili sorular.
+4. DOĞRUDAN BİLGİ VE MEVZUAT HÜKMÜ SORULARI (%15-%20):
+   - Tanımları, kanun maddelerindeki teknik şartları, süreleri ve görevli mercileri sorgulayan doğrudan bilgi soruları.
+5. ANALİZ, EŞLEŞTİRME VE SIRALAMA SORULARI (%10):
+   - Kavramlar veya maddeler arası ilişki kurduran, kronolojik sıralama veya kavram eşleştirmesi yaptıran sorular.
+
+HER SORUYU FARKLI BİR FORMATTA HAZIRLAYARAK TESTİN GENELİNDE GERÇEK BİR ÖSYM / EGM KARMA TEST HAVA VE DENGESİ SAĞLA!\n`;
+  } else if (styleName.includes('Yeni Nesil') || styleName.includes('NEW_GEN')) {
     return `\n*** DİKKAT: KESİN SORU TARZI KURALI ***
 SEÇİLEN SORU TARZI: Yeni Nesil (Beceri Temelli)
 TALİMAT: "Nedir?", "Kimdir?" gibi doğrudan bilgi soran eski tip sorular KESİNLİKLE YASAKTIR!
@@ -2263,7 +2287,11 @@ YÖNTEM:
 2. Öğrenci sadece bilgiyi hatırlamasın, o bilgiyi kullanarak çözüme ulaşsın.
 3. ÖRNEK: "Aşağıdakilerden hangisi suyun kaynama noktasıdır?" YERİNE, "Yüksek rakımlı bir dağa tırmanan Ahmet, suyun daha erken kaynadığını fark etmiştir. Ahmet'in yaşadığı bu durumun temel sebebi aşağıdakilerden hangisidir?" şeklinde sor.
 4. Öncüllüyse, öncüllerde veriler ver, şıklarda çıkarımlar iste.\n`;
-  } else if (styleName.includes('Mantık')) {
+  } else if (styleName.includes('Bilgi') || styleName.includes('INFO')) {
+    return `\n*** DİKKAT: KESİN SORU TARZI KURALI ***
+SEÇİLEN SORU TARZI: Bilgi / Kazanım
+TALİMAT: Müfredattaki teknik bilgileri, kanun maddelerini, tanımları ve kuralları doğrudan sorgulayan net bilgi ve kazanım soruları üret.\n`;
+  } else if (styleName.includes('Mantık') || styleName.includes('LOGIC')) {
     return `\n*** DİKKAT: KESİN SORU TARZI KURALI ***
 SEÇİLEN SORU TARZI: Mantık ve Muhakeme
 TALİMAT: Formül veya ezber bilgi sormak YASAKTIR! Sorular bir bulmaca, bir mantık yürütme oyunu veya bir akıl yürütme süreci olmalıdır.
@@ -2273,15 +2301,15 @@ YÖNTEM:
 3. Çıkarım yapmasını iste.
 4. ÖRNEK SORU KÖKÜ: "Verilen bilgilere ve yasal sınırlamalara göre, aşağıdaki atama seçeneklerinden hangisi mantıksal olarak imkansızdır?" 
 5. Sadece okuduğunu anlayan ve adım adım mantık kurabilen kişinin çözebileceği bir yapı kur.\n`;
-  } else if (styleName.includes('Analiz')) {
+  } else if (styleName.includes('Analiz') || styleName.includes('ANALYSIS')) {
     return `\n*** DİKKAT: KESİN SORU TARZI KURALI ***
-SEÇİLEN SORU TARZI: Analiz and Sentez
+SEÇİLEN SORU TARZI: Analiz ve Sentez
 TALİMAT: Parça parça bilgileri birleştirip, aralarındaki ilişkiyi veya çelişkiyi bulduran sorular hazırla.
 YÖNTEM:
 1. İki farklı kural, durum veya metin parçası sun.
 2. "Bu iki durum birlikte değerlendirildiğinde..." veya "Verilen öncüllerdeki ortak nokta..." gibi bağlayıcı kökler kullan.
 3. ÖRNEK: "Ahmet XYZ suçundan, Mehmet ise ABC suçundan yargılanmaktadır... Bu iki farklı durum analiz edildiğinde her ikisi için uygulanacak ortak kanun maddesinin yansıması aşağıdakilerden hangisidir?"\n`;
-  } else if (styleName.includes('Vaka')) {
+  } else if (styleName.includes('Vaka') || styleName.includes('CASE_STUDY')) {
     return `\n*** DİKKAT: KESİN SORU TARZI KURALI ***
 SEÇİLEN SORU TARZI: Vaka / Senaryo
 TALİMAT: Teorik bilgileri gerçek dünya simülasyonlarına (Vakalara / Olaylara) dönüştür. Doğrudan tanım sormak YASAKTIR!

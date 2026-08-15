@@ -49,3 +49,7 @@
     - Aşırı uzun buton etiketleri, tab isimleri, buton içi yazılar kırpılmak veya kaybolmak yerine esnek sarılmalı (wrapping) ya da yatay kaydırma çubukları (`overflow-x-auto sb-hidden`) içine sarılmalıdır.
     - Mobil viewport bütünlüğü için sayfa genelinde veya ana bileşenlerde `overflow-x-hidden` konularak istenmeyen yatay kaydırmalar engellenmeli, dokunmatik hedefler (touch targets) en az `44px` boyutunda olmalıdır.
     - Tüm başlıklar, kartlar, listeler ve modal pencereler mobil odaklı kurgulanmalı, metin ve ikonlar viewport sınırlarına çarpmayacak şekilde minimum `px-4 ml-2 mr-2` gibi güvenli kenar boşlukları ile konumlandırılmalıdır.
+14. **KOPYA/KISAYOL KONULAR VE TEST GÖRÜNÜRLÜĞÜ (SHORTCUT & COPIED LESSON INTEGRITY)**:
+    - (1) **Öncelikli Hedef Çözümleme**: Kopya veya kısayol (`isShortcut`, `shortcutTo`) olarak eklenen derslerde, içerikler (interaktif testler, sorular, kelimeler, alt dersler, flashcard ve mnemonikler) daima hedef/kaynak dersin kimliği (`targetCourseId`, `targetLessonId`) öncelikli olarak çözümlenerek getirilmelidir.
+    - (2) **Eski & Yeni Kullanıcı Eşitliği**: Test filtreleme mantığında (`systemTests`), ister sistem ister yönetici tarafından eklenmiş olsun, `isPersonal !== true` veya `isPublic !== false` olan tüm genel testler hem eski oturumlara hem de yeni kayıt olan tüm öğrencilere (`role === 'user'`) eksiksiz ve anında listelenmelidir.
+    - (3) **Genel Test & Fallback Koruma**: Hedef derste bağımsız sorular olduğunda otomatik üretilen "Genel Konu Testi" ve alt ders sorgulama mekanizması her zaman korunmalıdır.

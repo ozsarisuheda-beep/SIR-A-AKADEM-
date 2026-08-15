@@ -1702,27 +1702,17 @@ CRITICAL INSTRUCTIONS:
     }
   });
 
-  // Serve a PWA-compatible sw.js in development to satisfy Chrome criteria and enable native WebAPK install
+  // Serve a PWA-compatible sw.js to satisfy Chrome WebAPK criteria and enable native install
   app.get('/sw.js', (req, res, next) => {
-    if (process.env.NODE_ENV !== "production") {
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
-      res.send(`
-        // Simple Service Worker for Dev / PWA compatibility
-        const CACHE_NAME = 'sirca-dev-cache-v1';
-        self.addEventListener('install', (event) => {
-          self.skipWaiting();
-        });
-        self.addEventListener('activate', (event) => {
-          event.waitUntil(self.clients.claim());
-        });
-        self.addEventListener('fetch', (event) => {
-          // Pass-through fetch handler to satisfy Chrome PWA criteria
-          event.respondWith(fetch(event.request));
-        });
-      `);
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    const swPath = process.env.NODE_ENV !== "production"
+      ? path.join(process.cwd(), 'public', 'sw.js')
+      : path.join(process.cwd(), 'dist', 'sw.js');
+    if (fs.existsSync(swPath)) {
+      res.sendFile(swPath);
     } else {
-      next();
+      res.sendFile(path.join(process.cwd(), 'public', 'sw.js'));
     }
   });
 

@@ -4,6 +4,9 @@ export interface ThemeConfig {
   id: string;
   name: string;
   class: string;
+  headerClass?: string;
+  activeBgClass?: string;
+  activeTextClass?: string;
   subColor: string;
   textColor: string;
   border?: string;
@@ -20,7 +23,16 @@ export const THEMES: ThemeConfig[] = [
   { id: 'orange', name: 'Turuncu', class: 'bg-orange-600', subColor: 'bg-orange-50', textColor: 'text-white' },
   { id: 'navy', name: 'Lacivert', class: 'bg-indigo-900', subColor: 'bg-indigo-50', textColor: 'text-white' },
   // Teams
-  { id: 'gs', name: 'Galatasaray', class: 'bg-red-700', subColor: 'bg-yellow-400', textColor: 'text-yellow-400' },
+  { 
+    id: 'gs', 
+    name: 'Galatasaray', 
+    class: 'bg-red-700', 
+    headerClass: 'bg-yellow-400', 
+    activeBgClass: 'bg-yellow-400', 
+    activeTextClass: 'text-red-900',
+    subColor: 'bg-red-100', 
+    textColor: 'text-yellow-400' 
+  },
   { id: 'fb', name: 'Fenerbahçe', class: 'bg-[#002d72]', subColor: 'bg-[#fedd00]', textColor: 'text-[#fedd00]' },
   { id: 'bjk', name: 'Beşiktaş', class: 'bg-neutral-900', subColor: 'bg-white', textColor: 'text-white' },
   { id: 'ts', name: 'Trabzonspor', class: 'bg-[#7D0022]', subColor: 'bg-[#60A5FA]', textColor: 'text-sky-300' },
@@ -35,7 +47,9 @@ interface ThemeContextType {
     text: string;
     border: string;
     shadow: string;
-    headerColor: string;
+    headerBg: string;
+    activeBg: string;
+    activeText: string;
   };
   currentThemeId: string;
   setThemeById: (id: string) => void;
@@ -61,7 +75,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     text: currentConfig.class.replace('bg-', 'text-'),
     border: currentConfig.class.replace('bg-', 'border-'),
     shadow: currentConfig.class.replace('bg-', 'shadow-').replace('600', '200').replace('900', '400') + '/20',
-    headerColor: currentConfig.class
+    headerBg: currentConfig.headerClass || currentConfig.class,
+    activeBg: currentConfig.activeBgClass || currentConfig.class,
+    activeText: currentConfig.activeTextClass || 'text-white'
   };
 
   const setThemeById = (id: string) => {
