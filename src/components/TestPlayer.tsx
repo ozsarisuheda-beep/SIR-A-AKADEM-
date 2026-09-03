@@ -1169,11 +1169,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
   
   const [vocabConsent, setVocabConsentState] = useState<'accepted' | 'declined'>(() => {
     const saved = localStorage.getItem('vocab_consent');
-    return (saved === 'accepted' || saved === 'declined') ? saved : 'declined';
-  });
-
-  const [showVocabPrompt, setShowVocabPrompt] = useState(() => {
-    return localStorage.getItem('vocab_consent') === null;
+    return saved === 'accepted' ? 'accepted' : 'declined';
   });
 
   const vocabConsentRef = useRef<'accepted'|'declined'>(vocabConsent);
@@ -2793,53 +2789,6 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
         )}
       </AnimatePresence>
 
-      {/* Vocab Consent Prompt */}
-      <AnimatePresence>
-        {showVocabPrompt && (
-          <div className="fixed inset-0 z-[500] flex items-center justify-center p-6 bg-neutral-950/80 backdrop-blur-lg pointer-events-auto">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.9, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl flex flex-col items-center text-center relative overflow-hidden"
-            >
-              <div className={`absolute top-0 w-full h-3 ${theme.bg}`} />
-              <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-6 shadow-xl ${theme.bg} text-white`}>
-                <Languages className="w-8 h-8" />
-              </div>
-              <h3 className="text-xl font-black text-neutral-900 mb-3 tracking-tight">Oyunlaştırılmış Öğrenim</h3>
-              <p className="text-sm font-medium text-neutral-600 mb-8 leading-relaxed">
-                Öğrenme sürecini desteklemek için her sorudan sonra İngilizce kelime kartları görmek ister misin?
-              </p>
-              <div className="flex flex-col w-full space-y-3">
-                <button
-                  onClick={() => {
-                    setVocabConsentState('accepted');
-                    localStorage.setItem('vocab_consent', 'accepted');
-                    vocabConsentRef.current = 'accepted';
-                    setShowVocabPrompt(false);
-                  }}
-                  className={`w-full py-4 rounded-xl font-black text-sm uppercase tracking-widest text-white shadow-lg transition-transform active:scale-95 ${theme.bg} hover:opacity-90`}
-                >
-                  Evet, İsterim
-                </button>
-                <button
-                  onClick={() => {
-                    setVocabConsentState('declined');
-                    localStorage.setItem('vocab_consent', 'declined');
-                    vocabConsentRef.current = 'declined';
-                    setShowVocabPrompt(false);
-                  }}
-                  className="w-full py-4 rounded-xl font-black text-sm uppercase tracking-widest bg-neutral-100 text-neutral-500 hover:bg-neutral-200 hover:text-neutral-700 transition-colors active:scale-95"
-                >
-                  Hayır, Teşekkürler
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
       {/* sticky header container */}
       <div ref={headerRef} className="fixed top-0 left-0 w-full z-[125] shadow-xl transition-all duration-300 ease-out">
         {/* Brand Bar (Dynamic Color) */}
@@ -2895,26 +2844,33 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
               {showAIContent ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
             </button>
 
-            {/* Vocabulary Toggle Button */}
+            {/* Vocabulary Toggle Button (Visible for all users) */}
             <button 
               onClick={() => {
                 const newVal = vocabConsent === 'accepted' ? 'declined' : 'accepted';
                 setVocabConsentState(newVal);
+                vocabConsentRef.current = newVal;
                 localStorage.setItem('vocab_consent', newVal);
+                if (newVal === 'declined') {
+                  setVocabQueue([]);
+                }
                 setCelebration({ 
-                  text: newVal === 'accepted' ? "Kelime Kartları Aktif!" : "Kelime Kartları Kapatıldı!", 
+                  text: newVal === 'accepted' ? "İngilizce Kelime Kartları Aktif!" : "İngilizce Kelime Kartları Kapatıldı!", 
                   visible: true 
                 });
                 setTimeout(() => setCelebration(prev => ({ ...prev, visible: false })), 2000);
               }}
-              className={`p-2.5 rounded-full transition-all active:scale-95 flex items-center space-x-1 shadow-sm ${
+              className={`p-2.5 rounded-full transition-all active:scale-95 flex items-center justify-center relative shadow-sm ${
                 vocabConsent === 'accepted' 
-                  ? `${theme.bg} text-white` 
+                  ? 'bg-white text-indigo-900 shadow-md ring-2 ring-white/60 scale-105' 
                   : 'bg-white/20 hover:bg-white/30 text-white'
               }`}
-              title={vocabConsent === 'accepted' ? "Kelime Kartlarını Devre Dışı Bırak" : "Kelime Kartlarını Aktif Et"}
+              title={vocabConsent === 'accepted' ? "İngilizce Kelime Kartlarını Kapat" : "İngilizce Kelime Kartlarını Aç"}
             >
-              <Languages className="w-4 h-4" />
+              <Languages className={`w-4 h-4 ${vocabConsent === 'accepted' ? 'text-indigo-900 font-black' : 'text-white'}`} />
+              {vocabConsent === 'accepted' && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-emerald-400 border border-white rounded-full" />
+              )}
             </button>
 
             {/* Live Audio Toggle */}

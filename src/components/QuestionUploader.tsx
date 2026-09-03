@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { db, handleFirestoreError, OperationType, isQuotaExceeded, updateContentVersion, auth, fetchExistingCourseQuestions } from '../firebase';
 import { collection, writeBatch, doc, getDocs, query, where, getDoc, deleteDoc, setDoc } from 'firebase/firestore';
-import { formatExamText, cleanOptionText } from '../lib/textUtils';
+import { formatExamText, cleanOptionText, repairDisjointedTurkishText } from '../lib/textUtils';
 import { Course, Lesson, Test } from '../types';
 import { Upload, CheckCircle, AlertCircle, Loader2, HelpCircle, FileText, FileUp, FileCode, Sparkles, X, Pencil, FileDown, BrainCircuit, Bot, ChevronDown, Plus, Eye, Trash2, Youtube, Layers, BookOpen, Target, FastForward, Printer, Mic, Square } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -17,6 +17,7 @@ import { formatQuestionWithAI, extractQuestionsFromImage, generateQuestionsFromC
 import { exportQuestionsToWord, exportQuestionsToPDF, printQuestions } from '../lib/exportUtils';
 // Version: 1.2.0 - Gemini 3 Only
 import { UPLOADER_MODELS, EXAM_TYPES, QUESTION_STYLES, TRIAL_TYPES } from '../constants';
+import { AdminAIChatAssistant } from './AdminAIChatAssistant';
 
 // PDF.js worker setup
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.mjs`;
@@ -72,7 +73,9 @@ const MemoizedTextArea = React.memo(({
 
 export default function QuestionUploader({ courses, lessons, selectedCourse, selectedLesson, tests, initialTestId, embedded }: QuestionUploaderProps) {
   const [jsonInput, setJsonInput] = useState(() => {
+    // In embedded mode, start fresh or read safely
     try {
+      if (embedded) return '';
       return localStorage.getItem('sirca_ai_job_input') || '';
     } catch { return ''; }
   });
@@ -81,15 +84,21 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     setJsonInput(e.target.value);
   }, []);
 
+  // Debounced localStorage sync to avoid I/O bottlenecks during typing/opening
   useEffect(() => {
-    try {
-       if (jsonInput) {
-           localStorage.setItem('sirca_ai_job_input', jsonInput);
-       } else {
-           localStorage.removeItem('sirca_ai_job_input');
-       }
-    } catch (e) {}
-  }, [jsonInput]);
+    if (embedded) return;
+    const timer = setTimeout(() => {
+      try {
+        if (jsonInput) {
+          localStorage.setItem('sirca_ai_job_input', jsonInput);
+        } else {
+          localStorage.removeItem('sirca_ai_job_input');
+        }
+      } catch (e) {}
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [jsonInput, embedded]);
+
   const [loading, setLoading] = useState(false);
   const [clearExisting, setClearExisting] = useState(true);
   const [parsedCount, setParsedCount] = useState<number>(0);
@@ -104,6 +113,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const [previewQuestions, setPreviewQuestions] = useState<any[]>(() => {
+    if (embedded) return [];
     try {
       const saved = localStorage.getItem('sirca_ai_job_preview');
       return saved ? JSON.parse(saved) : [];
@@ -111,18 +121,22 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
   });
   
   useEffect(() => {
-    try {
-       if (previewQuestions.length > 0) {
-           localStorage.setItem('sirca_ai_job_preview', JSON.stringify(previewQuestions));
-       } else {
-           localStorage.removeItem('sirca_ai_job_preview');
-       }
-    } catch (e) { console.error('Localstorage save error', e); }
-  }, [previewQuestions]);
+    if (embedded) return;
+    const timer = setTimeout(() => {
+      try {
+        if (previewQuestions.length > 0) {
+          localStorage.setItem('sirca_ai_job_preview', JSON.stringify(previewQuestions));
+        } else {
+          localStorage.removeItem('sirca_ai_job_preview');
+        }
+      } catch (e) { console.error('Localstorage save error', e); }
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [previewQuestions, embedded]);
   
-  const [showPreview, setShowPreview] = useState(() => {
-    try { return !!localStorage.getItem('sirca_ai_job_preview'); } catch { return false; }
-  });
+  // NEVER auto-open preview modal on mount to avoid heavy KaTeX rendering freeze
+  const [showPreview, setShowPreview] = useState(false);
+  const [previewDisplayLimit, setPreviewDisplayLimit] = useState(15);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
   const [aiQuestionCount, setAiQuestionCount] = useState(10);
@@ -156,6 +170,17 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
   const [showSplitModal, setShowSplitModal] = useState<boolean>(false);
   const [loadedDbQuestions, setLoadedDbQuestions] = useState<any[]>([]);
   const [isLoadingDbList, setIsLoadingDbList] = useState<boolean>(false);
+  const [showAIChatPanel, setShowAIChatPanel] = useState<boolean>(false);
+
+  const handleAddAIChatQuestions = (newQuestions: any[]) => {
+    if (!newQuestions || newQuestions.length === 0) return;
+    setPreviewQuestions(prev => [...prev, ...newQuestions]);
+    setShowPreview(true);
+    setStatus({
+      type: 'success',
+      message: `${newQuestions.length} adet soru Sırça AI Sohbetinden başarıyla önizlemeye aktarıldı. Sisteme kaydetmek için Önizleme penceresinden onaylayabilirsiniz.`
+    });
+  };
 
   const handleAIFixOption = async (qIdx: number, oIdx: number, q: any) => {
     try {
@@ -240,12 +265,38 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (jsonInput.trim()) {
-      const questions = parseManualQuestions(jsonInput);
-      setParsedCount(questions.length);
-    } else {
+    if (!jsonInput || !jsonInput.trim()) {
       setParsedCount(0);
+      return;
     }
+
+    const timer = setTimeout(() => {
+      try {
+        // Hızlı, donmasız ve hafif soru başlangıcı tespiti:
+        // Cevap anahtarı satırlarını (ör: "1. A" veya "29. B") ve tekil şık/sayı satırlarını hariç tutar
+        const lines = jsonInput.split('\n');
+        let count = 0;
+        const qRegex = /^\s*(?:(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+|\d+\s*[\.\)\-])/i;
+        const ansKeyRegex = /^\s*\d+\s*[\.\)\-]\s*[A-Ea-e]\s*$/;
+        const ruleHeaderRegex = /^\s*\d+\s*[\.\)\-]\s*(?:Bu testte|Cevaplarınızı|Sınav|Açıklama|Kitapçık)/i;
+
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          if (qRegex.test(line)) {
+            // Cevap anahtarı veya sınav kural başlığı ise sayma
+            if (ansKeyRegex.test(line) || ruleHeaderRegex.test(line)) {
+              continue;
+            }
+            count++;
+          }
+        }
+        setParsedCount(count);
+      } catch (err) {
+        console.error("Manual question count estimation error:", err);
+      }
+    }, 150);
+
+    return () => clearTimeout(timer);
   }, [jsonInput]);
 
   useEffect(() => {
@@ -416,10 +467,16 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
 
     // Handle Images
     if (imageFiles.length > 0) {
-      setStatus({ type: 'info', message: `${imageFiles.length} adet görsel yükleniyor...` });
+      setStatus({ type: 'info', message: `${imageFiles.length} adet görsel hazırlanıyor...` });
       try {
         const imageBase64s: string[] = [];
-        for (const file of imageFiles) {
+        for (let i = 0; i < imageFiles.length; i++) {
+          const file = imageFiles[i];
+          setStatus({ type: 'info', message: `Görsel ${i + 1}/${imageFiles.length} optimize ediliyor...` });
+          
+          // Ana iş parçacığını rahatlatmak için kısa yield
+          await new Promise(r => setTimeout(r, 10));
+
           // Sequential processing to save memory on tablets
           const processedBase64 = await new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
@@ -441,9 +498,9 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   const ctx = canvas.getContext('2d');
                   if (!ctx) return reject(new Error('Canvas context oluşturulamadı.'));
                   
-                  // OCR için dinamik genişlik
-                  const MAX_WIDTH = isTabletMode ? 720 : 1024;
-                  const quality = isTabletMode ? 0.35 : 0.6;
+                  // OCR için dinamik genişlik ve bellek dostu ölçeklendirme
+                  const MAX_WIDTH = isTabletMode ? 1024 : 1400;
+                  const quality = isTabletMode ? 0.6 : 0.75;
                   
                   const scale = Math.min(1, MAX_WIDTH / img.width);
                   canvas.width = img.width * scale;
@@ -485,7 +542,10 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             const extractedText = await extractTextFromImages(
               imageBase64s, 
               selectedModelId,
-              "Aşağıdaki görsel veya belgede yer alan TÜM bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları, seçenekleri ve çözümlerini) hiçbir ekleme, uydurma veya değiştirme yapmadan, otomatik yeni sorular oluşturmaya veya formatı değiştirmeye çalışmadan, tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. Belgede/Görselde yer almayan hiçbir bilgiyi veya soruyu kendinden üretme."
+              "Aşağıdaki görsel veya belgede yer alan TÜM soru ve bilgileri hiçbir soru veya şıkkı atlamadan orijinal yapısıyla harfiyen ve eksiksiz çıkar. ÖZELLİKLE DİKKAT: Geometri, matematik, harita, grafik veya şekilli sorularda (şekil altı/yanı soru metinleri, geometrik eşitlikler ve A, B, C, D, E seçenekleri) kesinlikle atlanmamalı, her soru kendi numarasıyla (1., 2., ..., 57., 58. vb.) ve seçenekleriyle eksiksiz yazılmalıdır.",
+              (curr, total, msg) => {
+                setStatus({ type: 'info', message: msg || `Görsel ${curr}/${total} analiz ediliyor...` });
+              }
             );
             if (extractedText && extractedText.trim()) {
               const textToAppend = extractedText.trim();
@@ -521,13 +581,11 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
           }
         } else {
           setSelectedImages(prev => [...prev, ...imageBase64s]);
-          if (docFiles.length === 0) {
-            setStatus({ type: 'success', message: `${imageFiles.length} adet görsel başarıyla eklendi.` });
-          }
+          setStatus({ type: 'success', message: `${imageBase64s.length} adet görsel eklendi. "Görseli Çözümle" butonuna basarak metne dönüştürebilirsiniz.` });
         }
       } catch (err: any) {
-        console.error("Image load error:", err);
-        setStatus({ type: 'error', message: `Görseller işlenirken hata: ${err.message || 'Bilinmeyen hata'}` });
+        console.error("Image loading error:", err);
+        setStatus({ type: 'error', message: `Görsel yüklenirken hata oluştu: ${err.message || 'Bilinmeyen hata'}` });
       }
     }
 
@@ -549,107 +607,169 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
         const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
         const pdf = await loadingTask.promise;
         
-        if (useVisionAI) {
-          setStatus({ type: 'info', message: 'Yapay Zeka Vision (OCR) ile sayfalar analiz ediliyor...' });
-          let combinedText = '';
-          
-          const ocrPrompt = `Aşağıdaki görsel veya belgede yer alan TÜM bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları, seçenekleri ve çözümlerini) hiçbir ekleme, uydurma veya değiştirme yapmadan, otomatik yeni sorular oluşturmaya veya formatı değiştirmeye çalışmadan, tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. Belgede/Görselde yer almayan hiçbir bilgiyi veya soruyu kendinden üretme.`;
+        // AKILLI HİBRİT PDF İŞLEME (SMART HYBRID AI OCR)
+        // Eğer useVisionAI açık ise:
+        // Standart metin içeren sayfaları doğrudan okur,
+        // Matematik formülleri, kesirler, köklü sayılar veya karmaşık şekil içeren sayfaları Gemini Vision AI ile okur.
+        let combinedText = '';
+        const ocrPrompt = `Aşağıdaki görselde yer alan matematik sorularını, geometri sorularını veya diğer soruları Türkçe KPSS/ÖSYM formatında çıkar. 
+- Kesirli ifadeleri ve formülleri temiz matematiksel biçimde yaz (Örnek: (12^8 - 24^6) / 48^4 veya (√40 - √14.4) / √1.6).
+- Soru numaralarını (Örn: 31., 32.) ve seçenekleri (A), B), C), D), E)) koru.
+- Kesinlikle kendi kafandan yeni soru uydurma, sayfada ne varsa harfiyen ve kusursuz çıkar.`;
 
-          for (let i = 1; i <= pdf.numPages; i++) {
-            setStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} hazırlanıyor...` });
-            const page = await pdf.getPage(i);
-            const viewport = page.getViewport({ scale: isTabletMode ? 1.8 : 2.5 }); 
-            const canvas = document.createElement('canvas');
-            const context = canvas.getContext('2d');
-            canvas.height = viewport.height;
-            canvas.width = viewport.width;
-            
-            await page.render({ canvasContext: context!, viewport }).promise;
-            const base64Image = canvas.toDataURL('image/jpeg', 0.9); // Higher quality
-            
-            setStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} Yapay Zeka tarafından çözümleniyor...` });
-            const pageText = await extractTextFromImages([base64Image], selectedModelId, ocrPrompt);
-            if (pageText && pageText.trim()) {
-              combinedText += (combinedText ? "\n\n" : "") + pageText.trim();
-            }
-            setStatus({ type: 'info', message: `${i}/${pdf.numPages} sayfa çözümlendi.` });
-          }
-          
-          if (!combinedText.trim()) {
-            setStatus({ type: 'error', message: 'Görsel analiz sonucunda hiç metin çözümlenemedi. Lütfen PDF içeriğinin net olduğundan emin olun veya standart metin okuma modunu deneyin.' });
-            setIsExtracting(false);
-            return;
-          }
+        setStatus({ type: 'info', message: useVisionAI ? 'Hibrit Akıllı Tarama Başlatıldı (Metinler anında, Matematik/Şekiller AI ile)...' : 'PDF Sayfaları taranıyor...' });
 
-          setJsonInput(combinedText);
-          navigator.clipboard.writeText(combinedText).then(() => {
-            setStatus({ type: 'success', message: 'Tüm sayfalar başarıyla çözümlendi, metin alanına aktarıldı ve panoya (clipboard) kopyalandı!' });
-          }).catch(err => {
-            console.warn("Clipboard copy failed:", err);
-            setStatus({ type: 'success', message: 'Tüm sayfalar başarıyla çözümlendi ve toplu soru panosuna aktarıldı!' });
-          });
-          setIsExtracting(false);
-          return;
-        }
-
-        let fullText = '';
-        
+        // Sınav kitapçığının ilk sayfası genellikle kapak/talimat sayfasıdır (soru içermez)
+        // Eğer 1. sayfa kapak sayfasıysa (SINAVA BAŞLAMADAN ÖNCE / T.C. Kimlik / Soru kitapçığınızın türü vb.) soru metnine dahil etmeyip atlayalım
         for (let i = 1; i <= pdf.numPages; i++) {
           const page = await pdf.getPage(i);
           const viewport = page.getViewport({ scale: 1.0 });
           const pageWidth = viewport.width;
           const textContent = await page.getTextContent();
-          
           const items = textContent.items as any[];
-          
+
+          // Kapak sayfası veya son kural sayfası kontrolü: İçinde soru şıkkı (A), B), C) yoksa ve sadece sınav yönergesi/kuralları varsa soru metnine katma
+          const rawJoined = items.map(it => it.str).join(' ');
+          const isCoverOrRulesPage = (i === 1) && (
+            /SINAVA BAŞLAMADAN ÖNCE|SINAVDA UYULACAK KURALLAR|Adınızı,\s*soyadınızı|Sınav salon numaranızı|A KİTAPÇIĞI\s+1\.\s+[A-E]|Bu\s+test\s+için\s+verilen\s+toplam\s+cevaplama\s+süresi|Cevaplamaya\s*istediğiniz\s*testten/i.test(repairDisjointedTurkishText(rawJoined)) &&
+            !/işleminin sonucu kaçtır|aşağıdakilerden hangisidir|yukarıdaki\s+verilere\s+göre/i.test(rawJoined)
+          );
+
+          if (isCoverOrRulesPage && i === 1) {
+            // Sadece kapak sayfasını soru metnine eklemeyi atla
+            continue;
+          }
+
+          const midX = pageWidth * 0.48;
+          const leftColumn: any[] = [];
+          const rightColumn: any[] = [];
+          // Marjin sınırlarını genişlet (Sayfa başındaki ve sonundaki soruların/seçeneklerin kırpılmasını engelle)
+          const minY = 5; 
+          const maxY = viewport.height - 5;
+
+          for (const it of items) {
+            const y = it.transform[5];
+            if (y < minY || y > maxY) continue;
+            if (it.transform[4] < midX) {
+              leftColumn.push(it);
+            } else {
+              rightColumn.push(it);
+            }
+          }
+
           const processItems = (columnItems: any[]) => {
             if (columnItems.length === 0) return '';
-            
             const sorted = [...columnItems].sort((a, b) => {
-              if (Math.abs(a.transform[5] - b.transform[5]) < 5) {
+              if (Math.abs(a.transform[5] - b.transform[5]) < 6) {
                 return a.transform[4] - b.transform[4];
               }
-              return b.transform[5] - a.transform[5]; // Y descending
+              return b.transform[5] - a.transform[5];
             });
 
             let lines: string[] = [];
             let currentLine = '';
             let lastY = -1;
+            let lastXEnd = -1;
 
             for (const item of sorted) {
               const currentY = item.transform[5];
-              if (lastY !== -1 && Math.abs(currentY - lastY) > 5) {
+              const currentX = item.transform[4];
+              const itemWidth = item.width || (item.str.length * 5);
+
+              if (lastY !== -1 && Math.abs(currentY - lastY) > 6) {
                 lines.push(currentLine.trim());
                 currentLine = '';
-              } else if (lastY !== -1) {
-                // Add tab space if there's a significant X jump (probable column gap)
-                currentLine += ' \t ';
+                lastXEnd = -1;
               }
-              currentLine += item.str;
+
+              // Font yerleşimine göre boşluksuz / yapışık harfleri ve ayrık Türkçe harfleri düzgün birleştir
+              const isCloseHorizontal = lastXEnd !== -1 && (currentX - lastXEnd) < 1.0;
+              const hasExplicitSpace = item.str.startsWith(' ') || currentLine.endsWith(' ');
+              const shouldAddSpace = !isCloseHorizontal && !hasExplicitSpace && currentLine.length > 0;
+
+              currentLine += (shouldAddSpace ? ' ' : '') + item.str;
               lastY = currentY;
+              lastXEnd = currentX + itemWidth;
             }
             if (currentLine) lines.push(currentLine.trim());
-
             return lines.join('\n');
           };
 
-          fullText += processItems(items) + '\n';
+          let pageText = '';
+          if (leftColumn.length > 0 && rightColumn.length > 0) {
+            pageText = processItems(leftColumn) + '\n\n' + processItems(rightColumn);
+          } else {
+            pageText = processItems(items);
+          }
+
+          // Bu sayfa matematik / kesir / sembol gerektiren karmaşık bir sayfa mı?
+          // Eğer metin çok kısaysa veya 'işleminin sonucu kaçtır' olup denklem yoksa veya kök/kesir eksikse:
+          const isMathOrVisualPage = useVisionAI && (
+            /işleminin sonucu kaçtır|üçgen|çember|fonksiyonu|eşitsizliğini sağlayan|ifadesi bir tek doğal sayı|asal bölen sayısı/i.test(pageText) ||
+            (items.length < 35 && !/AÇIKLAMA|CEVAPLAR/i.test(pageText))
+          );
+
+          if (isMathOrVisualPage) {
+            try {
+              setStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} (Matematik/Görsel Tespit Edildi) -> Yapay Zeka Vision ile çözümleniyor...` });
+              const renderViewport = page.getViewport({ scale: 2.0 });
+              const canvas = document.createElement('canvas');
+              const context = canvas.getContext('2d');
+              canvas.height = renderViewport.height;
+              canvas.width = renderViewport.width;
+              await page.render({ canvasContext: context!, viewport: renderViewport }).promise;
+              const base64Image = canvas.toDataURL('image/jpeg', 0.85);
+              const aiExtracted = await extractTextFromImages([base64Image], selectedModelId, ocrPrompt);
+              if (aiExtracted && aiExtracted.trim()) {
+                pageText = aiExtracted.trim();
+              }
+            } catch (pageOcrErr) {
+              console.warn(`Page ${i} OCR fallback to text:`, pageOcrErr);
+            }
+          }
+
+          if (pageText.trim()) {
+            combinedText += (combinedText ? '\n\n' : '') + pageText.trim();
+          }
+          setStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} tamamlandı.` });
         }
-        
-        // PDF Gürültü Temizliği (ÖSYM filigranı, sayfa numaraları vb.)
-        extractedText = fullText
+
+        // If text extraction yielded nothing (e.g. scanned image PDF with no text layer), auto-fallback to Vision AI OCR
+        if (!combinedText.trim() && pdf.numPages > 0) {
+          setStatus({ type: 'info', message: 'Taranmış resimli PDF tespit edildi. Sayfalar Yapay Zeka Vision (OCR) ile okunuyor...' });
+          for (let i = 1; i <= pdf.numPages; i++) {
+            try {
+              setStatus({ type: 'info', message: `Sayfa ${i}/${pdf.numPages} Yapay Zeka Vision (OCR) ile çözümleniyor...` });
+              const page = await pdf.getPage(i);
+              const renderViewport = page.getViewport({ scale: 1.5 });
+              const canvas = document.createElement('canvas');
+              const context = canvas.getContext('2d');
+              canvas.height = renderViewport.height;
+              canvas.width = renderViewport.width;
+              await page.render({ canvasContext: context!, viewport: renderViewport }).promise;
+              const base64Image = canvas.toDataURL('image/jpeg', 0.80);
+              const aiExtracted = await extractTextFromImages([base64Image], selectedModelId, ocrPrompt);
+              if (aiExtracted && aiExtracted.trim()) {
+                combinedText += (combinedText ? '\n\n' : '') + aiExtracted.trim();
+              }
+            } catch (pageOcrErr: any) {
+              console.warn(`Scanned PDF Page ${i} OCR error:`, pageOcrErr);
+            }
+          }
+        }
+
+        extractedText = combinedText
           .replace(/Ö\s*S\s*Y\s*M/g, '')
           .replace(/Diğer sayfaya geçiniz\./gi, '')
           .replace(/T\.C\. Ölçme, Seçme ve Yerleştirme Merkezi/g, '')
           .replace(/Bu testlerin her hakkı saklıdır\..*?sayılır\./gs, '')
-          .replace(/\n\s*\d+\s*\n/g, '\n') // Sayfa numaralarını temizle
-          .replace(/\d{4}-KPSS\/[A-Z-]{2,}/g, '') // Örn: 2021-KPSS/GY-PS temizle
-          .replace(/GENEL YETENEK/g, '')
-          .replace(/GENEL KÜLTÜR/g, '')
+          .replace(/\d{4}-KPSS\/[A-Z-]{2,}/g, '')
           .replace(/CEVAPLARINIZI,.*?İŞARETLEYİNİZ\./gi, '')
           .replace(/BU TESTTE.*?VARDIR\./gi, '')
           .replace(/Cevaplarınızı,.*?işaretleyiniz\./gi, '')
-          .replace(/Bu testte \d+ soru vardır\./gi, ''); // Ekstra gürültü temizliği
+          .replace(/Bu testte \d+ soru vardır\./gi, '');
+
+        extractedText = repairDisjointedTurkishText(extractedText);
           
       } else if (fileType === 'docx') {
         const arrayBuffer = await file.arrayBuffer();
@@ -662,7 +782,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
       }
 
       if (!extractedText.trim()) {
-        throw new Error('Dosya boş veya metin çıkarılamadı.');
+        throw new Error('Dosyadan metin çıkarılamadı. Dosya şifreli, boş veya desteklenmeyen bir biçimde olabilir. Lütfen içeriği panodan doğrudan metin alanına yapıştırın veya Görsel/OCR seçeneğini açın.');
       }
 
       setJsonInput(extractedText);
@@ -692,7 +812,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
   }, [tests, selectedTestId, initialTestId]);
 
   React.useEffect(() => {
-    if (selectedCourse?.id && selectedLesson?.id && selectedTestId) {
+    if (!embedded && selectedCourse?.id && selectedLesson?.id && selectedTestId) {
       setIsLoadingDbCount(true);
       const questionsRef = collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions');
       const q = query(questionsRef, where('testId', '==', selectedTestId));
@@ -706,66 +826,74 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     } else {
       setDbQuestionCount(0);
     }
-  }, [selectedCourse, selectedLesson, selectedTestId]);
+  }, [selectedCourse, selectedLesson, selectedTestId, embedded]);
 
     const parseManualQuestions = (input: string) => {
       // 1. Ön Temizlik ve Normalizasyon
-      // \u00A0 (non-breaking space) dertlerini temizle, satır sonlarını normalize et
       let text = input.replace(/\r\n/g, '\n').replace(/\u00A0/g, ' ').trim();
       
+      // Kapak sayfası ve sınav talimatlarını soru listesinden temizle (1. Bu soru kitapçığındaki... 2. Süre 120 dakikadır... gibi yönergeler soru olarak algılanmamalıdır)
+      const coverPageRegex = /^(?:[\s\S]*?)(?:AÇIKLAMA|SINAVDA UYULACAK KURALLAR|SINAVA BAŞLAMADAN ÖNCE|A KİTAPÇIĞI|B KİTAPÇIĞI|C KİTAPÇIĞI|D KİTAPÇIĞI)[\s\S]*?(?:T\.C\.\s*KİMLİK|SALON NO|SIRA NO|SOYADI\s*:?|Cevaplamaya\s*istediğiniz\s*testten\s*başlayabilirsiniz\.?|Cevaplamaya\s*istediğiniz\s*sorudan\s*başlayabilirsiniz\.?)[\s\n]*/i;
+      text = text.replace(coverPageRegex, '');
+
       // Clean asterisks (bold/italic markdown) and tag structures from start/end of lines or key phrases to prevent regex matching failures
       text = text.replace(/\*\*/g, '');
       text = text.replace(/<\/?(?:b|strong|i|em|u)>/gi, '');
       
-      // Sayfa numaraları, test başlıkları gibi çöp verileri temizle (Sayfa 1, Test 5, vb.)
-      // ÖNEMLİ: \s* yerine [^\S\n]* kullanarak sadece aynı satırdaki boşlukları temizle, 
-      // aksi takdirde bir sonraki satırdaki soru numaralarını silebilir.
-      text = text.replace(/(?:Sayfa|Page|Test|Konu|Ders)[^\S\n]*[:\d\/\s-]*(?:\n|$)/gi, '');
-      // Ayrıca PDF'ten gelen sayfa başlık/altlıklarını (footer/header) da temizle
+      // Sayfa numaraları ve sınav filigranları gibi çöp verileri temizle
+      text = text.replace(/(?:Sayfa|Page)[^\S\n]*[:\d\/\s-]*(?:\n|$)/gi, '');
       text = text.replace(/POL[İI]S\s+MEVZUAT[Iİ]?\s+SORU\s+BANKASIN(IN)?\s+NÜSHASI(DIR)?\.?(?:\s*HAZIRLAYAN\s*:\s*[ŞS]UHEDA\s+S[Iİ]R[ÇC]A)?/gi, '');
+      text = text.replace(/Bu\s+soruların\s+telif\s+hakları\s+ÖSYM'ye\s+aittir.*?(?:kullanılamaz\.|sayılır\.)/gis, '');
+      text = text.replace(/Bu\s+testlerin\s+her\s+hakkı\s+saklıdır.*?(?:kullanılması\s+yasaktır\.|sayılır\.)/gis, '');
+      text = text.replace(/Diğer\s+sayfaya\s+geçiniz\.?/gi, '');
+      text = text.replace(/CEVAPLARINIZI\s+KONTROL\s+EDİNİZ\.?/gi, '');
+      text = text.replace(/T\.C\.\s+Ölçme,\s+Seçme\s+ve\s+Yerleştirme\s+Merkezi/gi, '');
+      text = text.replace(/KAMU\s+PERSONEL\s+SEÇME\s+SINAVI/gi, '');
       
       // 2. Global Cevap Anahtarı Çıkarımı
-      const globalAnswerKey: { [section: string]: { [key: number]: number } } = { "DEFAULT": {} };
+      const globalAnswerKey: { [section: string]: { [key: number]: { idx: number; isCancelled: boolean } } } = { "DEFAULT": {}, "GENEL YETENEK": {}, "GENEL KÜLTÜR": {} };
       
-      // Daha güçlü cevap anahtarı blok tespiti
-      const answerKeyBlockRegex = /(?:CEVAP\s*ANAHTARI|ANSWER\s*KEY|YANITLAR|Cevaplar|Yanıt\s*Anahtarı|CEVAPLAR|CEVAPLARI|CEVAPLARININ)[\s:=-]*(.*)/is;
-      const blockMatch = text.match(answerKeyBlockRegex);
-      const textToSearchForKey = blockMatch ? blockMatch[1] : text;
+      // Soru listesini cevap anahtarından ayırırken; sadece testin sonundaki gerçek cevap anahtarı bloğunu bul
+      const answerKeyTableRegex = /(?:\n|^|\s{2,})\s*(?:(?:CEVAP\s*ANAHTARI|ANSWER\s*KEY|YANIT\s*ANAHTARI|CEVAPLAR)\b|(?:GENEL\s+(?:YETENEK|KÜLTÜR)\s+TESTİ[\s\n]+)?[A-D]\s+KİTAPÇIĞI)(?=[\s\S]{0,120}?\n\s*1\s*[-.:\)]\s*[A-F]\b)/i;
+      
+      let answerKeyIndex = text.search(answerKeyTableRegex);
+      const textToSearchForKey = answerKeyIndex !== -1 ? text.substring(answerKeyIndex) : text;
+      const textForQuestions = answerKeyIndex !== -1 ? text.substring(0, answerKeyIndex) : text;
 
       // Bölümlere göre cevap anahtarı ayıklama (GENEL YETENEK, GENEL KÜLTÜR vb.)
-      const keySections = textToSearchForKey.split(/(?=GENEL\s*YETENEK|GENEL\s*KÜLTÜR|BÖLÜM|TEST|DENEME|SAYISAL|SÖZEL)/i);
+      const keySections = textToSearchForKey.split(/(?=(?:GENEL\s*YETENEK|GENEL\s*KÜLTÜR|\bBÖLÜM\s*\d*|\bTEST\s+\d+|\bDENEME\s*\d*|\bSAYISAL|\bSÖZEL))/i);
       
       let match;
       keySections.forEach(sectionText => {
-        const headerMatch = sectionText.match(/^(GENEL\s*YETENEK|GENEL\s*KÜLTÜR|BÖLÜM|TEST|DENEME|SAYISAL|SÖZEL)/i);
-        const sectionName = headerMatch ? headerMatch[0].toUpperCase() : "DEFAULT";
+        const headerMatch = sectionText.match(/^(GENEL\s*YETENEK|GENEL\s*KÜLTÜR|\bBÖLÜM\s*\d*|\bTEST\s+\d+|\bDENEME\s*\d*|\bSAYISAL|\bSÖZEL)/i);
+        const sectionName = headerMatch ? headerMatch[0].toUpperCase().replace(/\s+/g, ' ') : "DEFAULT";
         if (!globalAnswerKey[sectionName]) globalAnswerKey[sectionName] = {};
         
-        const answerKeyRegex = /(?:^|\s|[,;])(\d+)\s*[-.:\s\)]+\s*([A-F])(?!\w)/gi;
+        const answerKeyRegex = /(?:^|\s)(\d+)\s*[-.:\)]\s*(?:([A-F])\b|([İi]PTAL|[İi]ptal))/gi;
         while ((match = answerKeyRegex.exec(sectionText)) !== null) {
           const qNum = parseInt(match[1]);
-          const answer = match[2].toUpperCase().charCodeAt(0) - 65;
-          globalAnswerKey[sectionName][qNum] = answer;
+          const isCancelled = !!match[3];
+          const ansChar = match[2] ? match[2].toUpperCase() : 'A';
+          const answer = ansChar.charCodeAt(0) - 65;
+          globalAnswerKey[sectionName][qNum] = { idx: answer, isCancelled };
+          
+          if (!globalAnswerKey["DEFAULT"][qNum]) {
+            globalAnswerKey["DEFAULT"][qNum] = { idx: answer, isCancelled };
+          }
         }
       });
 
       // 3. Soru Başlangıçlarını Tespit Et
-      // Daha güçlü cevap anahtarı blok tespiti
-      const answerKeyMarkerRegex = /(?:\n|^|\s{2,})\s*(?:CEVAP\s*ANAHTARI|ANSWER\s*KEY|YANITLAR|Cevaplar|Yanıt\s*Anahtarı|CEVAPLAR|CEVAPLARI|CEVAPLARININ)[\s:=-]+(?:[A-F]|\d+[\s\.\)-]+[A-F])/i;
-      const answerKeyIndex = text.search(answerKeyMarkerRegex);
-      const textForQuestions = answerKeyIndex !== -1 ? text.substring(0, answerKeyIndex) : text;
-
-      // 3. Soru Başlangıçlarını Daha Hassas Tespit Et
-      // Akademik metinlerde soru numaralarından sonra "_" (boşluk doldurma) veya "[" gelebilir.
-      // Lookahead (?=\s|\n|$) OCR hatalarında (Örn: "44:Polis") başarısız olabileceği için kaldırıldı.
-      const questionStartRegex = /(?:^|\b|[\s\W]+)(?:(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*(\d+)[\.\)\:]*|(?!\d{4,})(\d+)\s*(?:[\.\)\:]+|-(?!\w)))(?!\s*(?:BÖLÜM|PART|SECTION|HAFTA|SINAV|DÖNEM|TEST|DENEME|ÜNİTE|İÇ|SINIF|SORULARI|DERS|PRATİK|KONU|SAYFA|PAGE|HAZIRLIK)\b)/ig;
+      // Güçlü veya satır başı / paragraf sonrası soru numarası tespit regex'i
+      // Paragraf yönergelerini (Örn: 17. - 19. soruları) ve matematiksel üsleri (^4) hariç tutar
+      const questionStartRegex = /(?:^|\n|\s{2,}|(?<=\b[A-Ea-e]\s*[-.:\)]\s*[^0-9\n]{1,60}\s+)|(?<=[.!?]\s{2,}))\s*(?:(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*(\d+)[\.\)\:]*|(?!\d{4,})(\d+)\s*(?:[\.\)\:]+|-(?!\w)))(?!\s*(?:[-–—]\s*\d+[\.\)]|\d+\s*[-–—]\s*\d+|soruları|soruyu|soruda|dakikadır|dakika|soru\s+vardır|Bu\s+testte|BÖLÜM|PART|SECTION|HAFTA|SINAV|DÖNEM|TEST|DENEME|ÜNİTE|İÇ|SINIF|DERS|PRATİK|KONU|SAYFA|PAGE|HAZIRLIK)\b)/ig;
       let questionStarts: { index: number, num: number, length: number, rawMatch: string }[] = [];
       
       while ((match = questionStartRegex.exec(textForQuestions)) !== null) {
         const numText = match[1] || match[2];
         const num = parseInt(numText);
         
-        // Yıl olabilecek 4 haneli sayıları (veya 1900-2100 arası) soru numarası olarak kabul etme
+        // Yıl olabilecek 4 haneli sayıları soru numarası olarak kabul etme
         if (numText.length === 4 && num >= 1900 && num <= 2100) continue;
         
         questionStarts.push({
@@ -776,116 +904,90 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
         });
       }
 
-      // Sıralama yapıp devam edelim.
+      // Sıralama
       questionStarts.sort((a, b) => a.index - b.index);
 
-      // Aynı soru numarasına sahip birden fazla başlangıç varsa ve bunlardan biri "SORU 3" gibi güçlü bir başlangıçsa,
-      // "3." gibi zayıf başlangıçları (açıklama içindeki maddeler olabilir) temizle.
-      const startsByNum: Record<number, typeof questionStarts> = {};
-      for (const start of questionStarts) {
-        if (!startsByNum[start.num]) startsByNum[start.num] = [];
-        startsByNum[start.num].push(start);
-      }
-      
-      const refinedStarts = [];
-      for (const start of questionStarts) {
-        const others = startsByNum[start.num];
-        const isStrong = /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(start.rawMatch);
-        const hasStrongCounterpart = others.some(s => 
-          /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(s.rawMatch) &&
-          Math.abs(s.index - start.index) < 1500
-        );
-        
-        // Eğer kendisi zayıfsa ama aynı numaranın aynı bölgedeki güçlü bir versiyonu varsa, bu büyük ihtimalle açıklama içindeki bir maddedir.
-        if (!isStrong && hasStrongCounterpart) {
-           continue;
-        }
-        refinedStarts.push(start);
-      }
-      questionStarts = refinedStarts;
-
-      // Eğer hiç soru bulunamadıysa yedek regex ile tekrar dene
-      if (questionStarts.length === 0) {
-        const backupRegex = /(?:^|\b|[\s\W]+)(?:(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*(\d+)[\.\-\)]*|(?!\d{4,})(\d+)\s*[\.\-\)]?)(?!\s*(?:BÖLÜM|PART|SECTION|HAFTA|SINAV|DÖNEM|TEST|DENEME|ÜNİTE|İÇ|HAZIRLIK)\b)/ig;
-        while ((match = backupRegex.exec(textForQuestions)) !== null) {
-          const numText = match[1] || match[2];
-          const num = parseInt(numText);
-          if (numText.length === 4 && num >= 1900 && num <= 2100) continue;
-
-          questionStarts.push({
-            index: match.index,
-            num: num,
-            length: match[0].length,
-            rawMatch: match[0]
-          });
-        }
-        questionStarts.sort((a, b) => a.index - b.index);
-      }
-
-      // Zayıf eşleşmelerde (Örn: satır içindeki 3) ibaresi) sayının öncesinde yeni satır yoksa sahtedir.
-      const newlineFilteredStarts = [];
-      for (const start of questionStarts) {
-        const isStrongStart = /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(start.rawMatch);
-        const hasNewlineBefore = start.index === 0 || start.rawMatch.includes('\n');
-        if (!isStrongStart && !hasNewlineBefore) {
-            continue;
-        }
-        newlineFilteredStarts.push(start);
-      }
-      questionStarts = newlineFilteredStarts;
-
-      // 3.5. Yanlış tespit edilen "sahte soru" başlangıçlarını temizle 
-      // (Örn: uzun bir çözüm içindeki 1. 2. 3. diye giden maddeler)
-      let hasChanges = true;
-      while (hasChanges) {
-        hasChanges = false;
-        const nextIter = [];
-        for (let i = 0; i < questionStarts.length; i++) {
-          const start = questionStarts[i];
-          
-          const isStrongStart = /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(start.rawMatch);
-          
-          const nextStart = questionStarts[i + 1];
-          const end = nextStart ? nextStart.index : textForQuestions.length;
-          const blockContent = textForQuestions.substring(start.index + start.length, end);
-          
-          // Şık tespiti (sadece büyük harf A, B, C veya en az A ve B) 
-          // Böylece "a) b)" gibi küçük harf maddeler sahte soru başlangıçlarını tetiklemez.
-          const hasA = /(?:^|\n|\s{2,})A\s*[\)\.\-]/.test(blockContent);
-          const hasB = /(?:^|\n|\s{2,})B\s*[\)\.\-]/.test(blockContent);
-          const hasC = /(?:^|\n|\s{2,})C\s*[\)\.\-]/.test(blockContent);
-          const hasOptions = hasA && hasB && hasC;
-          const hasExplanationMarker = /(?:^|\n|\s{2,})(?:Çözüm|Açıklama|AÇIKLAMALI ÇÖZÜM|CEVAP\s*:|DOĞRU CEVAP)/i.test(blockContent);
-          
-          // Şık yok (A, B, C), kelime belirteci (SORU) yok, ve açıklama markörü yoksa -> sahtedir.
-          if (!isStrongStart && !hasOptions && !hasExplanationMarker) {
-             hasChanges = true;
-             continue; 
+      // Çok yakın ardışık mükerrer başlangıçları temizle (aynı numara 150 karakter içinde yinelenmişse)
+      const deduplicatedStarts: typeof questionStarts = [];
+      for (let i = 0; i < questionStarts.length; i++) {
+        const curr = questionStarts[i];
+        const prev = deduplicatedStarts[deduplicatedStarts.length - 1];
+        if (prev && prev.num === curr.num && Math.abs(curr.index - prev.index) < 150) {
+          const isCurrStrong = /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(curr.rawMatch);
+          if (isCurrStrong) {
+            deduplicatedStarts[deduplicatedStarts.length - 1] = curr;
           }
-          nextIter.push(start);
+          continue;
         }
-        questionStarts = nextIter;
+        deduplicatedStarts.push(curr);
       }
+      questionStarts = deduplicatedStarts;
+
+      // Sahte soru başlangıçlarını filtrele (şık veya açıklama veya soru metni kontrolü)
+      const filteredStarts = [];
+      for (let i = 0; i < questionStarts.length; i++) {
+        const start = questionStarts[i];
+        const isStrongStart = /(?:SORU|Soru|Question|S\.|PAEM|POLİS|CEZA)\s*\d+/i.test(start.rawMatch);
+        const nextStart = questionStarts[i + 1];
+        const end = nextStart ? nextStart.index : textForQuestions.length;
+        const blockContent = textForQuestions.substring(start.index + start.length, end);
+        
+        const hasOptions = /(?:^|\n|\s+|[^\S\n]+)[A-Ea-e]\s*[\)\.\-]/.test(blockContent);
+        const hasExplanationMarker = /(?:^|\n|\s{2,})(?:Çözüm|Açıklama|AÇIKLAMALI ÇÖZÜM|CEVAP\s*:|DOĞRU CEVAP)/i.test(blockContent);
+        
+        if (!isStrongStart && !hasOptions && !hasExplanationMarker && blockContent.trim().length < 30) {
+          continue; 
+        }
+        filteredStarts.push(start);
+      }
+      questionStarts = filteredStarts;
 
       const questions: any[] = [];
       let currentGlobalHeader = "";
+      let currentSection = "GENEL YETENEK";
+      let prevNum = 0;
       
-      // İlk sorudan önceki metni genel başlık olarak al
+      // İlk sorudan önceki metni kontrol et
       if (questionStarts.length > 0) {
-        const initialText = text.substring(0, questionStarts[0].index).trim();
-        if (initialText) currentGlobalHeader = initialText;
+        const initialText = textForQuestions.substring(0, questionStarts[0].index).trim();
+        if (initialText) {
+          currentGlobalHeader = initialText;
+          if (/GENEL\s*KÜLTÜR/i.test(initialText)) {
+            currentSection = "GENEL KÜLTÜR";
+          } else if (/GENEL\s*YETENEK/i.test(initialText)) {
+            currentSection = "GENEL YETENEK";
+          }
+        }
       }
 
       for (let i = 0; i < questionStarts.length; i++) {
         const start = questionStarts[i];
         const nextStart = questionStarts[i + 1];
-        // FIX: Use textForQuestions.length for the last question to prevent answer key overlap
         const end = nextStart ? nextStart.index : textForQuestions.length;
         
-        let blockContent = text.substring(start.index + start.length, end).trim();
+        // Bölüm değişimi tespiti (Örn: GY bitti, GK başladı veya numara 60'tan 1'e döndü)
+        if (start.num < prevNum && prevNum >= 30) {
+          if (currentSection === "GENEL YETENEK") {
+            currentSection = "GENEL KÜLTÜR";
+          }
+        }
         
+        const precedingSlice = textForQuestions.substring(Math.max(0, start.index - 300), start.index);
+        if (/GENEL\s*KÜLTÜR/i.test(precedingSlice)) {
+          currentSection = "GENEL KÜLTÜR";
+        } else if (/GENEL\s*YETENEK/i.test(precedingSlice) && start.num <= 5) {
+          currentSection = "GENEL YETENEK";
+        }
+        
+        prevNum = start.num;
+        
+        let blockContent = textForQuestions.substring(start.index + start.length, end).trim();
+        
+        // Şıkların önceki metne yapışık veya tek satırda gelme ihtimaline karşı ayır (Örn: "çalıştığınıC) Okurların..." veya "yazdığınıD) Toplumu...")
+        blockContent = blockContent.replace(/([a-zçğıiöşüA-ZÇĞİÖŞÜ0-9.,!?:;'\)])\s*([A-F]\s*[-.:\)])/g, '$1\n$2');
+
         const optionLetters = ['A', 'B', 'C', 'D', 'E', 'F'];
-        const optionMatches: { index: number, letter: string, length: number, isMarkedCorrect: boolean }[] = [];
+        const optionMatches: { index: number, letter: string, length: number, isMarkedCorrect: boolean, isNewline?: boolean }[] = [];
         
         const explanationMarkerRegex = /(?:\n|[\s\u00A0]{2,}|^)\s*(?:Çözüm|Açıklama|Solution|AÇIKLAMALI ÇÖZÜM|CEVAP(?::|\s*Anahtarı)|DOĞRU CEVAP|Doğru Cevap|Açıklamalı Çözüm)(?::|[\s\u00A0]|$)|(?:\n|[\s\u00A0]+)(?:Cevap|Ans|Key|Doğru Cevap)[:.-]+\s*(?!$)/iu;
         const explanationMatch = blockContent.match(explanationMarkerRegex);
@@ -893,7 +995,6 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
 
         for (let j = 5; j >= 0; j--) {
           const char = optionLetters[j];
-          // Prefix'i yakala ama index'i ona göre kaydır (Nokta yutma hatasını önler)
           const regex = new RegExp(`(^|\\n|\\s+|[\\.\\*])\\s*([*?])?\\s*(${char})(?:\\s*[-.:\\)\\]]+\\s*)`, 'gi');
           
           let bestMatch: any = null;
@@ -920,7 +1021,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                 };
               } else {
                 if (!isNewline && bestMatch.isNewline) {
-                    // Güçlü bir 'yeni satırbaşı' eşleşmesi varken, satır içindeki sahte bir eşleşmeyi bunu ezmesi için atla.
+                    // Satırbaşı eşleşmesini koru
                 } else {
                   bestMatch = {
                     index: matchIndex,
@@ -940,76 +1041,60 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
           }
         }
 
-        // Şık yoksa ve alternatif belirteç de yoksa bu bloğu soru sayma (başlık olabilir)
+        // Şık yoksa ve alternatif belirteç de yoksa bu bloğu soru sayma
         const hasAlternativeMarkers = blockContent.match(/(?:Doğru Cevap|Çözüm|Açıklama|Cevap|Key|Ans):/i);
-        
-        // Cevap anahtarı satırı tespiti (Örn: 1. B 2. A ...)
-        // Eğer blok içeriği çok kısaysa ve sadece bir harf (şık) içeriyorsa bu bir cevap anahtarı parçasıdır
         const isAnswerKeyEntry = blockContent.length < 10 && optionMatches.length === 1 && !hasAlternativeMarkers;
 
         if ((optionMatches.length === 0 && !hasAlternativeMarkers) || isAnswerKeyEntry) {
-          // Bu blok bir başlık olabilir, bir sonraki sorular için sakla
-          if (blockContent.length > 0 && !isAnswerKeyEntry) {
+          if (blockContent.length > 0 && !isAnswerKeyEntry && !/SINAVA BAŞLAMADAN ÖNCE|ADINIZ\s*:|SOYADINIZ\s*:|T\.C\.\s*KİMLİK/i.test(blockContent)) {
             currentGlobalHeader = blockContent;
           }
           continue;
         }
 
         let questionText = blockContent.substring(0, optionMatches.length > 0 ? optionMatches[0].index : blockContent.length).trim();
-        
-        // "Seçenekler kaynakta bulunmamaktadır" gibi ifadeleri temizle
         questionText = questionText.replace(/Seçenekler\s+kaynakta\s+bulunmamaktadır\.?/gi, '').trim();
         
         // Öncülleri ve listeleri düzenle
         const excludeWords = "(?:Madde|Soru|Bölüm|Ünite|Anayasa'nın|Yıl|Tarih|No|Cilt|Sayfa|Paragraf)";
-        
-        // Parantez içindeki Roma rakamlarını (I), (II) tek satırda tut
         questionText = questionText.replace(/\(\s*([IVX]+)\s*\)/g, '($1)');
         
         const romanRegex = new RegExp(`(?<!${excludeWords}\\s+)([^\n])\\s*(\\b[IVX]+\\b\\s*[-.:\\)])`, 'gi');
         const digitRegex = new RegExp(`(?<!${excludeWords}\\s+)([^\n])\\s*(\\b\\d+\\b\\s*[-.:\\)])`, 'gi');
         
         questionText = questionText.replace(romanRegex, '$1\n$2');
-        questionText = questionText.replace(digitRegex, (match, p1, p2) => {
-          const textBefore = questionText.substring(0, questionText.indexOf(match));
+        questionText = questionText.replace(digitRegex, (match, p1, p2, offset, fullStr) => {
+          const textBefore = fullStr.substring(0, offset);
           const openParens = (textBefore.match(/\(/g) || []).length;
           const closeParens = (textBefore.match(/\)/g) || []).length;
           if (openParens > closeParens) return p1 + ' ' + p2; 
           return p1 + '\n' + p2;
         });
 
-        // Gereksiz boş parantezleri temizle
         questionText = questionText.replace(/\(\s*\n/g, '\n').replace(/\n\s*\)/g, '\n');
 
         let finalQuestionText = questionText;
         if (currentGlobalHeader) {
           if (!finalQuestionText.includes(currentGlobalHeader)) {
-            // Başlıktaki noise (2025... PAEM...) kısımlarını her soruda tekrar etme, sadece öncülleri koru
             const cleanHeader = currentGlobalHeader
               .split('\n')
               .filter(line => {
                 const tr = line.trim();
-                // Öncülleri (I-, II-) asla filtreleme
                 if (/^[IVX]{1,5}[\s\.\)-]/.test(tr)) return true;
-                return !/^(?:20\d{2}|PAEM|DERS|HAFTA|PRATİK|SINAV|TEST)/i.test(tr);
+                return !/^(?:20\d{2}|PAEM|DERS|HAFTA|PRATİK|SINAV|TEST|LİSANS|DİKKAT|ADINIZ|SOYADINIZ|T\.C\.|SINAV SALON)/i.test(tr);
               })
               .join('\n')
               .trim();
             
             if (cleanHeader) {
               finalQuestionText = cleanHeader + "\n\n" + finalQuestionText;
-            } else if (i === 0) {
-              // İlk soru için başlığı tam ekle
-              finalQuestionText = currentGlobalHeader + "\n\n" + finalQuestionText;
             }
           }
         }
         
         let nextHeaderCandidate = "";
-        
         const options: string[] = [];
         let foundExplanation = "";
-        nextHeaderCandidate = "";
 
         if (optionMatches.length > 0) {
           for (let j = 0; j < optionMatches.length; j++) {
@@ -1018,7 +1103,6 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             
             let optionText = blockContent.substring(oStart.index + oStart.length, oEnd).trim();
             
-            // Son şık ise ve içinde açıklama belirteci varsa, açıklamayı ayır
             if (j === optionMatches.length - 1) {
               const expMatch = optionText.match(explanationMarkerRegex);
               if (expMatch && expMatch.index !== undefined) {
@@ -1026,22 +1110,17 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                 optionText = optionText.substring(0, expMatch.index).trim();
               }
               
-              // 1. Double Newline (Paragraf Boşluğu) Kontrolü
-              // Şıklar genellikle kendi içlerinde paragraf boşluğu barındırmazlar.
-              // Eğer son şıkkın içinde belirgin bir paragraf boşluğu (\n\s*\n) varsa ve sonrası uzunsa okuma parçasıdır.
               const paragraphs = optionText.split(/\n\s*\n/);
               let forcePassageStr = "";
               
               if (paragraphs.length > 1) {
                 const firstParaLength = paragraphs[0].trim().length;
-                // İlk paragraf kısa/orta bir şık uzunluğundaysa (< 150)
                 if (firstParaLength > 0 && firstParaLength < 150) {
                   optionText = paragraphs[0].trim();
                   forcePassageStr = paragraphs.slice(1).join('\n\n').trim();
                 }
               }
 
-              // 2. Yapışık veya Tek Satır Sonlu (Hard-wrap) Okuma Parçası Kontrolü (True/False - The Digital Heist gibi)
               if (!forcePassageStr) {
                 const boolRegex = /^(True|False|Doğru|Yanlış|[A-E]\)|\d{1,5})(?:\s+|\n+)([A-ZÇĞİÖŞÜ“"'].{60,})/s;
                 const bMatch = optionText.match(boolRegex);
@@ -1059,8 +1138,6 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                 let headerLines = [];
                 let foundHeader = false;
 
-                // Sadece gerçek "okuma parçası" veya "bölüm başlığı" belirteçlerini yakala.
-                // "POLİS", "AYM", "“" gibi çok sık kullanılan kelimeleri çıkardık ki açıklamaları veya şıkları kesmesin.
                 const headerKeywords = /^(?:[\s\*_\-=]*)(?:PART\s+[A-Z0-9]+|BÖLÜM\s+[IVX0-9]+|SECTION\s+[A-Z0-9]+|READ\s+THE|AŞAĞIDAKİ\s+(?:PARÇAYI|METNİ|SORULARI)|Metne\s+göre\s+cevaplayınız|DIRECTIONS|INSTRUCTIONS|TEXT\s+[IVX0-9]+|PARAGRAPH\s+[0-9]+|PARÇAYA\s+GÖRE|(?:SORU|Soru|Question|Questions|QUESTIONS)(?:\s*\d+)?\s*[\s\.\:\-\)]+\s*(?=[A-ZÇĞİÖŞÜ“"])|CLOZE\s+TEST|RESTATEMENT|DIALOGUE\s+TAMAMLAMA|TRANSLATION\s+EXERCISE|ÇEVİRİ\s+SORULARI|DİYALOG\s+TAMAMLAMA|CÜMLE\s+TAMAMLAMA|ANLAMCA\s+EN\s+YAKIN|AKIŞI\s+BOZAN|AKIŞINI\s+BOZAN|PARAGRAF\s+TAMAMLAMA|METİN\s+TAMAMLAMA|PASSAGE\s+\d+|Yukarıda\s+verilenlerden)/i;
 
                 for (const line of lines) {
@@ -1073,7 +1150,6 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   }
 
                   const isRomanSelection = /^[IVX\s,.\-veyaileü]+$/i.test(trimmed);
-                  // B-F gibi grup tanımlamalarını (Örn: 2-B İÇ GÜVENLİK YÖNETİMİ) yakalamak için
                   const isSectionHeader = /^\d+-[A-Z]\s+[A-ZÇĞİÖŞÜ]/.test(trimmed);
                   const isHeader = headerKeywords.test(trimmed) || isSectionHeader;
                   const isYear = /^\d{4}$/.test(trimmed);
@@ -1091,9 +1167,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   optionText = cleanOptionLines.join('\n').trim();
                   nextHeaderCandidate = headerLines.join('\n').trim();
                 } else {
-                  // Üst satırdaki Section headerları ve Okuma Parçası başlıklarını inline yakalamak için güncellenmiş Regex.
-                  // Özellikle "2-B İÇ GÜVENLİK..." gibi kalıpları ve "1. B" dışında kalan "2-A", "3-C" gibi Test başlıklarını kapsar.
-                  const inlineHeaderRegex = /(\s+(?:\d{1,3}-[A-Z]\s+[A-ZÇĞİÖŞÜ]|PART\s+[A-Z0-9]+|BÖLÜM\s+[IVX0-9]+|SECTION\s+[A-Z0-9]+|READ\s+THE|AŞAĞIDAKİ\s+(?:PARÇAYI|METNİ|SORULARI)|Metne\s+göre\s+cevaplayınız|DIRECTIONS|INSTRUCTIONS|TEXT\s+[IVX0-9]+|PARAGRAPH\s+[0-9]+|PARÇAYA\s+GÖRE|(?:SORU|Soru|Question|Questions)(?:\s*\d+)?[\s\.\:\-\)]+\s*(?=[A-ZÇĞİÖŞÜ“"\d])|CLOZE\s+TEST|RESTATEMENT|DİYALOG\s+TAMAMLAMA|CÜMLE\s+TAMAMLAMA|ANLAMCA\s+EN\s+YAKIN|AKIŞI\s+BOZAN|AKIŞINI\s+BOZAN|PARAGRAF\s+TAMAMLAMA|PASSAGE\s+\d+|Yukarıda\s+verilenlerden)).*/is;
+                  const inlineHeaderRegex = /(\s+(?:\d{1,3}-[A-Z]\s+[A-ZÇĞİÖŞÜ]|PART\s+[A-Z0-9]+|BÖLÜM\s+[IVX0-9]+|SECTION\s+[A-Z0-9]+|READ\s+THE|AŞAĞIDAKİ\s+(?:PARÇAYI|METNİ|SORULARI)|Metne\s+göre\s+cevaplayınız|DIRECTIONS|INSTRUCTIONS|TEXT\s+[IVX0-9]+|PARAGRAPH\s+[0-9]+|PARÇAYA\s+GÖRE|(?:SORU|Soru|Question|Questions)(?:\s*\d+)?[\s\.\:\-\)]+\s*(?=[A-ZÇĞİÖŞÜ“"\d])|CLOZE\s+TEST|RESTATEMENT|DİYALOG\s+TAMAMLAMA|CÜMLE\s+TAMAMLAMA|ANLAMCA\s+EN\s+YAKIN|AKIŞI\s+BOZAN|AKIŞINI\s+BOZAN|PARAGRAF\s+TAMAMLAMA|PASSAGE\s+\d+|Yukarıda\s+verilenlerden)).*/i;
                   const inlineMatch = optionText.match(inlineHeaderRegex);
                   if (inlineMatch && inlineMatch.index !== undefined && inlineMatch.index > 5) {
                     const cutText = optionText.substring(inlineMatch.index).trim();
@@ -1110,19 +1184,15 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
               }
             }
 
-            // Şık içindeki açıklama belirtecini kontrol et (Daha sıkı kurallarla)
             const markerMatch = optionText.match(explanationMarkerRegex);
             
             if (markerMatch && markerMatch.index !== undefined) {
-              // Eğer bu son şık değilse, açıklama belirtecinin başında mutlaka bir yeni satır veya 
-              // belirgin bir boşluk (regex'te tanımlı) olmalı.
               const isLastOption = (j === optionMatches.length - 1);
               const hasClearSeparator = markerMatch[0].startsWith('\n') || markerMatch[0].startsWith('  ');
               
               if (hasClearSeparator || (isLastOption && markerMatch.index > 5)) {
                 if (!foundExplanation) {
                   const potentialExplanation = optionText.substring(markerMatch.index).trim();
-                  // Sadece gerçekten bir açıklama gibi görünüyorsa al
                   if (potentialExplanation.length > 3) {
                     foundExplanation = potentialExplanation;
                   }
@@ -1133,8 +1203,6 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
               }
             }
             
-            // Şık metni içindeki "Cevap: A" gibi ibareleri temizle
-            // Sadece net "Cevap: A" yapılarını temizle, "Doğru" gibi kelimelere dokunma
             optionText = optionText
               .replace(/\*/g, '')
               .replace(/(?:\d+[\s.:\)-]*)?\b(?:Cevap|Ans|AÇIKLAMALI ÇÖZÜM)[:.-]\s*[A-F](?!\w)/gi, '')
@@ -1143,10 +1211,8 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
             options.push(optionText);
           }
         } else {
-          // Şık yoksa dummy şıklar ekle
           options.push('A', 'B', 'C', 'D', 'E');
           
-          // Soru metninden açıklamayı ve cevabı ayır
           const expMatch = questionText.match(explanationMarkerRegex);
           if (expMatch && expMatch.index !== undefined) {
             foundExplanation = questionText.substring(expMatch.index).trim();
@@ -1178,24 +1244,23 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
 
         if (correctAnswer === -1) {
           // Bölüm bazlı cevap anahtarı eşleştirme
-          let sectionToUse = "DEFAULT";
-          const upperHeader = currentGlobalHeader.toUpperCase();
-          
-          for (const sectionName in globalAnswerKey) {
-            if (sectionName !== "DEFAULT" && (upperHeader.includes(sectionName) || sectionName.includes(upperHeader))) {
-              sectionToUse = sectionName;
-              break;
+          const secKey = globalAnswerKey[currentSection] || globalAnswerKey["DEFAULT"] || {};
+          const ansObj = secKey[start.num] || globalAnswerKey["DEFAULT"]?.[start.num];
+          if (ansObj) {
+            correctAnswer = ansObj.idx;
+            if (ansObj.isCancelled) {
+              if (!foundExplanation) {
+                foundExplanation = "ÖSYM tarafından bu soru İPTAL EDİLMİŞTİR.";
+              }
             }
+          } else {
+            correctAnswer = 0;
           }
-          
-          correctAnswer = globalAnswerKey[sectionToUse][start.num] ?? globalAnswerKey["DEFAULT"][start.num] ?? 0;
         }
 
         let explanation = foundExplanation;
         
-        // Açıklama içindeki başlıkları ayır (Örn: Açıklama bittikten sonra gelen "Cloze Test" başlığı)
         if (explanation) {
-          // BÖLÜM, TEST, DENEME, GENEL YETENEK, GENEL KÜLTÜR gibi net belirteçler
           const headerKeywords = /(?:\n|^)(?:[\s\*_\-=]*)(?:GENEL YETENEK|GENEL KÜLTÜR|SAYISAL|SÖZEL|PART|BÖLÜM|SECTION|READ|AŞAĞIDAKİ PARÇAYI|Metne göre|DIRECTIONS|INSTRUCTIONS|TEXT|PARAGRAPH|PARÇAYA GÖRE|CLOZE|RESTATEMENT|DIALOGUE|TRANSLATION|ÇEVİRİ|DİYALOG|TAMAMLAMA|ANLAMCA|BOZAN|İLGİSİZ|AKIŞI|PARAGRAF|METİN|PASSAGE)(?:\s+\d+|\s*:|\s+-)/i;
           const headerMatch = explanation.match(headerKeywords);
           if (headerMatch && headerMatch.index !== undefined && headerMatch.index > 10) {
@@ -1211,7 +1276,6 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
           if (expMatch) explanation = expMatch[1].trim();
         }
 
-        // Gereksiz ayraçları ve çizgileri temizle
         finalQuestionText = finalQuestionText.replace(/^[ \t]*[-=_*]{3,}[ \t]*$/gm, '').trim();
         if (explanation) {
           explanation = explanation.replace(/^[ \t]*[-=_*]{3,}[ \t]*$/gm, '').trim();
@@ -1237,19 +1301,19 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
     if (selectedImages.length === 0) return;
     
     setIsExtracting(true);
-    setStatus({ type: 'info', message: 'Görsellerdeki metinler AI tarafından çözümleniyor...' });
+    setStatus({ type: 'info', message: 'Görseller hazırlanıyor ve AI ile çözümleniyor...' });
     
     try {
-      // Logic for tablet stability: log payload size
       const totalSize = selectedImages.reduce((acc, img) => acc + img.length, 0);
       console.log(`OCR Payload size: ${Math.round(totalSize / 1024)} KB for ${selectedImages.length} images`);
       
-      setStatus({ type: 'info', message: `AI ${selectedImages.length} görseli analiz ediyor... (Zaman aşımı: 60sn)` });
-
       const extractedText = await extractTextFromImages(
         selectedImages, 
         selectedModelId,
-        "Aşağıdaki görsel veya belgede yer alan TÜM bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları, seçenekleri ve çözümlerini) hiçbir ekleme, uydurma veya değiştirme yapmadan, otomatik yeni sorular oluşturmaya veya formatı değiştirmeye çalışmadan, tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. Belgede/Görselde yer almayan hiçbir bilgiyi veya soruyu kendinden üretme."
+        "Aşağıdaki görsel veya belgede yer alan TÜM bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları, seçenekleri ve çözümlerini) hiçbir ekleme, uydurma veya değiştirme yapmadan, otomatik yeni sorular oluşturmaya veya formatı değiştirmeye çalışmadan, tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. Belgede/Görselde yer almayan hiçbir bilgiyi veya soruyu kendinden üretme.",
+        (curr, total, msg) => {
+          setStatus({ type: 'info', message: msg || `AI ${curr}/${total} görseli analiz ediyor...` });
+        }
       );
       
       if (extractedText && extractedText.trim()) {
@@ -1262,10 +1326,10 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
               editRef.current.scrollTop = editRef.current.scrollHeight;
               editRef.current.focus();
             }
-          }, 200);
+          }, 100);
           return newVal;
         });
-        setStatus({ type: 'success', message: 'Görseller başarıyla çözümlendi!' });
+        setStatus({ type: 'success', message: `${selectedImages.length} adet görsel başarıyla çözümlendi!` });
         setSelectedImages([]); 
       } else {
         setStatus({ type: 'error', message: 'AI metin döndürmedi. Görsel çok karmaşık veya anlaşılamaz olabilir.' });
@@ -1274,7 +1338,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
       console.error("OCR error details:", error);
       let errorMsg = error.message || 'Bilinmeyen bir hata oluştu.';
       if (errorMsg.includes('fetch')) errorMsg = 'Bağlantı hatası: Görsel boyutu veya internet hızı nedeniyle AI yanıt veremedi.';
-      if (errorMsg.includes('AbortError')) errorMsg = 'Zaman aşımı: AI işlemi 1 dakika içinde tamamlayamadı.';
+      if (errorMsg.includes('AbortError')) errorMsg = 'Zaman aşımı: AI işlemi zamanında tamamlayamadı.';
       
       setStatus({ type: 'error', message: `OCR Hatası: ${errorMsg}` });
     } finally {
@@ -2401,7 +2465,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
 
       {selectedLesson && (
         <div className="flex flex-col space-y-4">
-          {selectedTestId && !isLoadingDbCount && (
+          {!embedded && selectedTestId && !isLoadingDbCount && (
             <div className="flex flex-col space-y-3 w-full">
               <motion.div 
                 initial={{ opacity: 0, y: -10 }}
@@ -3089,6 +3153,74 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
         </div>
 
       <div className="space-y-2">
+        {/* Sırça AI Interactive Command & Chat Assistant Panel */}
+        <div className="mb-3">
+          <div className="flex items-center justify-between bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-3 rounded-2xl border border-indigo-900/60 shadow-lg">
+            <div className="flex items-center space-x-3">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 via-indigo-500 to-purple-500 p-0.5 flex items-center justify-center shadow-md shadow-indigo-500/20 shrink-0">
+                <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
+                  <Bot className="w-5 h-5 text-amber-400 animate-pulse" />
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center space-x-2">
+                  <h4 className="text-xs font-black text-white uppercase tracking-wider">
+                    Sırça AI Soru Komuta Masası & Canlı Sohbet
+                  </h4>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-[9px] font-black text-amber-300">
+                    ETKİLEŞİMLİ
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 font-medium line-clamp-1">
+                  "2025/2026 Güncel Bilgiler & Genel Kültür soruları hazırla" gibi doğrudan komut verin, soruları inceleyip teste gönderin.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAIChatPanel(!showAIChatPanel)}
+              className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center space-x-2 transition-all shadow-md active:scale-95 cursor-pointer shrink-0 ${
+                showAIChatPanel
+                  ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                  : 'bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white'
+              }`}
+            >
+              {showAIChatPanel ? (
+                <>
+                  <X className="w-4 h-4" />
+                  <span>Sohbeti Gizle</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4 text-amber-300" />
+                  <span>Komuta Masasını Aç</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <AnimatePresence>
+            {showAIChatPanel && (
+              <motion.div
+                initial={{ opacity: 0, y: -10, height: 0 }}
+                animate={{ opacity: 1, y: 0, height: 'auto' }}
+                exit={{ opacity: 0, y: -10, height: 0 }}
+                className="mt-3 overflow-hidden"
+              >
+                <AdminAIChatAssistant
+                  selectedCourse={selectedCourse}
+                  selectedLesson={selectedLesson}
+                  selectedTestTitle={tests.find(t => t.id === (initialTestId || ''))?.title}
+                  sourceContent={jsonInput}
+                  onAddGeneratedQuestions={handleAddAIChatQuestions}
+                  onClose={() => setShowAIChatPanel(false)}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
         <div className="flex items-center justify-between px-1">
           <div className="flex items-center space-x-2">
             <label className="text-sm font-bold text-neutral-700">
@@ -3332,7 +3464,7 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                   </p>
                 </div>
 
-                {previewQuestions.map((q, idx) => {
+                {previewQuestions.slice(0, previewDisplayLimit).map((q, idx) => {
                   if (q._genType === 'flash') {
                     return (
                       <div key={idx} className="p-4 bg-white rounded-3xl border border-indigo-100 shadow-sm space-y-4">
@@ -3620,6 +3752,35 @@ export default function QuestionUploader({ courses, lessons, selectedCourse, sel
                     )}
                   </div>
                 )})}
+
+                {previewQuestions.length > previewDisplayLimit && (
+                  <div className="p-4 bg-neutral-100 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+                    <div>
+                      <p className="text-xs font-bold text-neutral-800">
+                        Toplam {previewQuestions.length} sorudan ilk {previewDisplayLimit} tanesi gösteriliyor.
+                      </p>
+                      <p className="text-[10px] text-neutral-500 font-medium">
+                        (Performans ve akıcılık için sorular kademeli olarak listelenir)
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDisplayLimit(prev => Math.min(previewQuestions.length, prev + 25))}
+                        className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white rounded-xl text-[11px] font-bold shadow-sm transition-all"
+                      >
+                        +25 Soru Daha Göster
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDisplayLimit(previewQuestions.length)}
+                        className="px-4 py-2 bg-white hover:bg-neutral-200 text-neutral-700 rounded-xl text-[11px] font-bold border border-neutral-200 transition-all"
+                      >
+                        Tümünü Göster ({previewQuestions.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="p-6 border-t border-neutral-100 flex gap-4 bg-neutral-50">

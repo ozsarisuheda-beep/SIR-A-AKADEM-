@@ -147,6 +147,9 @@ async function startServer() {
     if (mid.includes('gemini-3.1-flash-preview')) return 'gemini-3.1-flash-preview';
     if (mid.includes('gemini-3.1-flash-lite')) return 'gemini-3.1-flash-lite';
     
+    if (mid.includes('gemini-3.8-flash') || mid.includes('3.8')) return 'gemini-3.8-flash';
+    if (mid.includes('gemini-3.7-flash') || mid.includes('3.7')) return 'gemini-3.7-flash';
+    if (mid.includes('gemini-3.6-flash') || mid.includes('3.6')) return 'gemini-3.6-flash';
     if (mid.includes('gemini-3.5-flash')) return 'gemini-3.5-flash';
     if (mid.includes('gemini-2.5-flash')) return 'gemini-2.5-flash';
     if (mid.includes('gemini-2.5-pro')) return 'gemini-2.5-pro';
@@ -209,6 +212,103 @@ async function startServer() {
   // Health check
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", env: process.env.NODE_ENV });
+  });
+
+  // Explicit PWA Manifest endpoints for WebAPK / Bubblewrap tooling & Browsers
+  const sendManifest = (req: express.Request, res: express.Response) => {
+    const manifestPath = path.join(process.cwd(), 'public', 'manifest.json');
+    if (fs.existsSync(manifestPath)) {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(manifestPath);
+    }
+    const webmanifestPath = path.join(process.cwd(), 'public', 'manifest.webmanifest');
+    if (fs.existsSync(webmanifestPath)) {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(webmanifestPath);
+    }
+    return res.status(404).json({ error: "Manifest not found" });
+  };
+
+  app.get("/manifest.json", sendManifest);
+  app.get("/manifest.webmanifest", sendManifest);
+  
+  // Explicit PWA Icon Handlers to guarantee WebAPK icon fetch
+  app.get("/pwa-192x192.png", (req, res) => {
+    const iconPath = path.join(process.cwd(), 'public', 'pwa-192x192.png');
+    if (fs.existsSync(iconPath)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(iconPath);
+    }
+    res.status(404).send("Icon not found");
+  });
+
+  app.get("/pwa-maskable-192x192.png", (req, res) => {
+    const iconPath = path.join(process.cwd(), 'public', 'pwa-maskable-192x192.png');
+    if (fs.existsSync(iconPath)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(iconPath);
+    }
+    res.status(404).send("Icon not found");
+  });
+
+  app.get("/pwa-512x512.png", (req, res) => {
+    const iconPath = path.join(process.cwd(), 'public', 'pwa-512x512.png');
+    if (fs.existsSync(iconPath)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(iconPath);
+    }
+    res.status(404).send("Icon not found");
+  });
+
+  app.get("/pwa-maskable-512x512.png", (req, res) => {
+    const iconPath = path.join(process.cwd(), 'public', 'pwa-maskable-512x512.png');
+    if (fs.existsSync(iconPath)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(iconPath);
+    }
+    res.status(404).send("Icon not found");
+  });
+
+  app.get("/apple-touch-icon.png", (req, res) => {
+    const iconPath = path.join(process.cwd(), 'public', 'apple-touch-icon.png');
+    if (fs.existsSync(iconPath)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(iconPath);
+    }
+    res.status(404).send("Icon not found");
+  });
+
+  app.get("/service-worker.js", (req, res) => {
+    const swPath = path.join(process.cwd(), 'public', 'sw.js');
+    if (fs.existsSync(swPath)) {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      return res.sendFile(swPath);
+    }
+    res.status(404).send("// sw not found");
+  });
+  app.get("/sw.js", (req, res) => {
+    const swPath = path.join(process.cwd(), 'public', 'sw.js');
+    if (fs.existsSync(swPath)) {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      return res.sendFile(swPath);
+    }
+    res.status(404).send("// sw not found");
   });
 
   // Fonts Proxy
@@ -555,19 +655,28 @@ ${fullText}`;
   });
 
   // Performance metrics and dynamic cooldown tracking for Gemini models
-  const apiModelPerformanceStats: Record<string, { successes: number; failures: number; lastFailureTime: number }> = {};
+  const apiModelPerformanceStats: Record<string, { successes: number; failures: number; lastFailureTime: number; hardQuotaUntil?: number; highDemandUntil?: number }> = {};
 
   // Mathematical Bayesian success probability calculator with Laplace smoothing & Exponential weight-decay cooldown
   const calculateModelSuccessProbability = (modelId: string): number => {
     const mid = (modelId || "").toLowerCase();
-    
-    // Choose base weights based on realistic tier limit tolerances
-    let baseWeight = 0.95;
-    if (mid.includes('lite')) baseWeight = 0.99; // Lite models have extremely high quota ceilings
-    else if (mid.includes('pro')) baseWeight = 0.85; // Pro models have tighter rate limits
-    else if (mid.includes('3.5-flash') || mid.includes('2.5-flash')) baseWeight = 0.97; // Stable flash endpoints
-
     const stats = apiModelPerformanceStats[modelId] || { successes: 5, failures: 0, lastFailureTime: 0 };
+
+    // If model is currently in hard quota or high demand spike suppression window, return minimum probability
+    if ((stats.hardQuotaUntil && Date.now() < stats.hardQuotaUntil) ||
+        (stats.highDemandUntil && Date.now() < stats.highDemandUntil)) {
+      return 0.01;
+    }
+    
+    // Choose base weights based on realistic tier limit tolerances and platform resilience
+    let baseWeight = 0.95;
+    if (mid.includes('3.8-flash')) baseWeight = 0.99; // Latest, robust production Flash endpoint
+    else if (mid.includes('3.5-flash')) baseWeight = 0.97;
+    else if (mid.includes('3-flash-preview')) baseWeight = 0.96; // Official core default
+    else if (mid.includes('lite')) baseWeight = 0.96; // Lite models
+    else if (mid.includes('2.5-flash')) baseWeight = 0.95;
+    else if (mid.includes('3.7-flash') || mid.includes('3.6-flash')) baseWeight = 0.88; // Lower base weight so 3.8 and 3-flash-preview take priority over preview spikes
+    else if (mid.includes('pro')) baseWeight = 0.85; // Pro models have tighter rate limits
     
     // Bayesian Laplace Smoothing: P(Success) = (Successes + Alpha) / (Successes + Failures + Beta)
     const alpha = 1.0;
@@ -578,13 +687,13 @@ ${fullText}`;
     let cooldownPenalty = 1.0;
     if (stats.lastFailureTime > 0) {
       const elapsed = Date.now() - stats.lastFailureTime;
-      const decayHalfLife = 90000; // 1.5 minutes half life
+      const decayHalfLife = 120000; // 2 minutes half life
       cooldownPenalty = 1.0 - Math.exp(-elapsed / decayHalfLife);
       if (cooldownPenalty < 0.05) cooldownPenalty = 0.05; // probability bound floor
     }
 
     const finalProb = rawProbability * baseWeight * cooldownPenalty;
-    return Math.min(Math.max(finalProb, 0.05), 0.99); // bound-clamp probability to [5%, 99%]
+    return Math.min(Math.max(finalProb, 0.01), 0.99); // bound-clamp probability to [1%, 99%]
   };
 
   // Secure API Proxy for Sırça AI chat queries. Safeguards API keys and resolves A54/offline missing key issues.
@@ -647,21 +756,34 @@ ${fullText}`;
       // Assemble all potential Gemini candidate models for robust failover
       const availableModels = [
         'gemini-3-flash-preview',
-        'gemini-3.1-pro-preview',
+        'gemini-3.8-flash',
+        'gemini-3.5-flash',
         'gemini-3.1-flash-preview',
         'gemini-3.1-flash-lite',
-        'gemini-3.5-flash',
+        'gemini-3.1-pro-preview',
+        'gemini-3.7-flash',
+        'gemini-3.6-flash',
         'gemini-2.5-flash',
         'gemini-2.5-pro',
         'gemini-3.1-flash-image'
       ];
 
-      // Exclude requested model from general list, sort remainder by success probability
-      const otherModels = availableModels.filter(m => m.toLowerCase() !== (modelId || "").toLowerCase());
-      otherModels.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
+      const activeReqModel = modelId || 'gemini-3-flash-preview';
+      const reqProb = calculateModelSuccessProbability(activeReqModel);
+      let fallbackChain: string[];
 
-      // Build fallback chain: requested first, followed by others sorted mathematically
-      const fallbackChain = [modelId || 'gemini-3-flash-preview', ...otherModels];
+      if (reqProb >= 0.35) {
+        // Requested model is healthy or hasn't recently failed with quota exhaustion
+        const otherModels = availableModels.filter(m => m.toLowerCase() !== activeReqModel.toLowerCase());
+        otherModels.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
+        fallbackChain = [activeReqModel, ...otherModels];
+      } else {
+        // Requested model recently failed with 429/quota exhaustion and is cooling down.
+        // Sort all models dynamically so working models are tried first without incurring 429 delays.
+        const allCandidates = Array.from(new Set([activeReqModel, ...availableModels]));
+        allCandidates.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
+        fallbackChain = allCandidates;
+      }
       console.log(`[SERVER_CHAT] Active mathematical fallback scheduler chain generated:`, fallbackChain);
 
       let activeStreamSource: any = null;
@@ -681,7 +803,7 @@ ${fullText}`;
         triedNormalizedModels.add(realModelId);
 
         let attemptSuccess = false;
-        const maxRetriesPerModel = 2; // Up to 2 retries for transient rate limit issues
+        const maxRetriesPerModel = 1; // 1 retry before falling back to next working model quickly
 
         for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
           try {
@@ -721,7 +843,33 @@ ${fullText}`;
             }
           } catch (err: any) {
             const errMsg = (err.message || "").toLowerCase();
-            console.warn(`[SERVER_CHAT] Model "${candidate}" attempt ${attempt + 1} failed with error: "${err.message}"`);
+
+            const isHighDemand = (
+              errMsg.includes("503") ||
+              errMsg.includes("high demand") ||
+              errMsg.includes("unavailable") ||
+              errMsg.includes("spikes in demand") ||
+              errMsg.includes("overloaded") ||
+              errMsg.includes("temporarily")
+            );
+
+            if (isHighDemand) {
+              console.warn(`[SERVER_CHAT] Model "${candidate}" is experiencing high demand / 503. Switching immediately to next fallback candidate...`);
+            } else {
+              console.warn(`[SERVER_CHAT] Model "${candidate}" attempt ${attempt + 1} failed with error: "${err.message}"`);
+            }
+
+            const isHardQuota = (
+              errMsg.includes("free_tier_requests") ||
+              errMsg.includes("limit: 20") ||
+              errMsg.includes("limit: 0") ||
+              (errMsg.includes("quota") && (
+                errMsg.includes("per day") || 
+                errMsg.includes("perday") || 
+                errMsg.includes("daily") || 
+                errMsg.includes("perprojectpermodel")
+              ))
+            );
 
             const isTransient = (
               errMsg.includes("429") ||
@@ -739,19 +887,32 @@ ${fullText}`;
               errMsg.includes("forbidden") ||
               errMsg.includes("unauthorized") ||
               errMsg.includes("model not found") ||
-              errMsg.includes("404")
+              errMsg.includes("404") ||
+              isHardQuota ||
+              isHighDemand
             );
 
             // Register immediate performance failure for our model probability calculator
             if (!apiModelPerformanceStats[candidate]) {
               apiModelPerformanceStats[candidate] = { successes: 5, failures: 0, lastFailureTime: 0 };
             }
-            apiModelPerformanceStats[candidate].failures++;
+            apiModelPerformanceStats[candidate].failures += (isHardQuota || isHighDemand) ? 5 : 1;
             apiModelPerformanceStats[candidate].lastFailureTime = Date.now();
+            if (isHardQuota) {
+              apiModelPerformanceStats[candidate].hardQuotaUntil = Date.now() + 15 * 60 * 1000;
+            }
+            if (isHighDemand) {
+              apiModelPerformanceStats[candidate].highDemandUntil = Date.now() + 10 * 60 * 1000;
+            }
+
+            if (isHighDemand) {
+              accumulatedErrors.push(`${candidate}: High demand / 503`);
+              break; // Do not waste time retrying 503 high demand; jump immediately to next candidate!
+            }
 
             if (isTransient && attempt < maxRetriesPerModel && !isPermanent) {
-              // Decorrelated jitter sleep (e.g. 1.2s to 3s)
-              const sleepTime = 1200 + Math.random() * 1800;
+              // Decorrelated jitter sleep (e.g. 1s to 2s)
+              const sleepTime = 1000 + Math.random() * 1000;
               console.warn(`[SERVER_CHAT] Transient quota exception on "${candidate}". Backing off mathematically for ${sleepTime.toFixed(0)}ms before trying model again...`);
               await new Promise(resolve => setTimeout(resolve, sleepTime));
             } else {
@@ -826,21 +987,33 @@ ${fullText}`;
       const requestedModel = modelId || "gemini-3-flash-preview";
       const availableModels = [
         'gemini-3-flash-preview',
-        'gemini-3.1-pro-preview',
+        'gemini-3.8-flash',
+        'gemini-3.5-flash',
         'gemini-3.1-flash-preview',
         'gemini-3.1-flash-lite',
-        'gemini-3.5-flash',
+        'gemini-3.1-pro-preview',
+        'gemini-3.7-flash',
+        'gemini-3.6-flash',
         'gemini-2.5-flash',
         'gemini-2.5-pro',
         'gemini-3.1-flash-image'
       ];
 
-      // Exclude requested model from general list, sort remainder by success probability
-      const otherModels = availableModels.filter(m => m.toLowerCase() !== (requestedModel || "").toLowerCase());
-      otherModels.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
+      const reqProb = calculateModelSuccessProbability(requestedModel);
+      let fallbackChain: string[];
 
-      // Build fallback chain: requested first, followed by others sorted mathematically
-      const fallbackChain = [requestedModel, ...otherModels];
+      if (reqProb >= 0.35) {
+        // Requested model is healthy
+        const otherModels = availableModels.filter(m => m.toLowerCase() !== requestedModel.toLowerCase());
+        otherModels.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
+        fallbackChain = [requestedModel, ...otherModels];
+      } else {
+        // Requested model recently failed with 429/quota exhaustion and is cooling down.
+        // Sort all models dynamically so working models are tried first.
+        const allCandidates = Array.from(new Set([requestedModel, ...availableModels]));
+        allCandidates.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
+        fallbackChain = allCandidates;
+      }
       console.log(`[SERVER_GEMINI_CALL] Active Bayesian fallback chain generated:`, fallbackChain);
 
       let successText = "";
@@ -862,7 +1035,7 @@ ${fullText}`;
         console.log(`[SERVER_GEMINI_CALL] Trying model candidate: "${candidate}" (Normalized: "${realModelId}")`);
         
         let modelAttemptSuccess = false;
-        const maxRetries = 2; // Keep retries per model lower so we switch to fallback models faster
+        const maxRetries = 1; // 1 quick retry for transient errors, switch to fallback quickly
 
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
           try {
@@ -893,14 +1066,50 @@ ${fullText}`;
           } catch (err: any) {
             lastError = err;
             const errMsg = (err.message || "").toLowerCase();
-            console.warn(`[SERVER_GEMINI_CALL] Model "${realModelId}" attempt ${attempt + 1} failed: "${err.message}"`);
+
+            const isHighDemand = (
+              errMsg.includes("503") ||
+              errMsg.includes("high demand") ||
+              errMsg.includes("unavailable") ||
+              errMsg.includes("spikes in demand") ||
+              errMsg.includes("overloaded") ||
+              errMsg.includes("temporarily")
+            );
+
+            if (isHighDemand) {
+              console.warn(`[SERVER_GEMINI_CALL] Model "${realModelId}" is experiencing 503 high demand. Switching immediately to next fallback candidate...`);
+            } else {
+              console.warn(`[SERVER_GEMINI_CALL] Model "${realModelId}" attempt ${attempt + 1} failed: "${err.message}"`);
+            }
+
+            const isHardQuota = (
+              errMsg.includes("free_tier_requests") ||
+              errMsg.includes("limit: 20") ||
+              errMsg.includes("limit: 0") ||
+              (errMsg.includes("quota") && (
+                errMsg.includes("per day") || 
+                errMsg.includes("perday") || 
+                errMsg.includes("daily") || 
+                errMsg.includes("perprojectpermodel")
+              ))
+            );
 
             // Register immediate performance failure for our model probability calculator
             if (!apiModelPerformanceStats[candidate]) {
               apiModelPerformanceStats[candidate] = { successes: 5, failures: 0, lastFailureTime: 0 };
             }
-            apiModelPerformanceStats[candidate].failures++;
+            apiModelPerformanceStats[candidate].failures += (isHardQuota || isHighDemand) ? 5 : 1;
             apiModelPerformanceStats[candidate].lastFailureTime = Date.now();
+            if (isHardQuota) {
+              apiModelPerformanceStats[candidate].hardQuotaUntil = Date.now() + 15 * 60 * 1000;
+            }
+            if (isHighDemand) {
+              apiModelPerformanceStats[candidate].highDemandUntil = Date.now() + 10 * 60 * 1000;
+            }
+
+            if (isHighDemand) {
+              break; // Proceed immediately to next candidate in fallback chain!
+            }
 
             const isTransient = (
               errMsg.includes("429") ||
@@ -919,25 +1128,18 @@ ${fullText}`;
               errMsg.includes("unauthorized") ||
               errMsg.includes("model not found") ||
               errMsg.includes("404") ||
-              // Mark actual daily quota exhaustion as permanent so we don't block the UI in a retry loop and move to fallback immediately
-              (errMsg.includes("quota") && (
-                errMsg.includes("per day") || 
-                errMsg.includes("perday") || 
-                errMsg.includes("daily") || 
-                errMsg.includes("free_tier_requests") ||
-                errMsg.includes("limit: 20") ||
-                errMsg.includes("limit: 0")
-              ))
+              isHardQuota ||
+              isHighDemand
             );
 
             if (isTransient && attempt < maxRetries && !isPermanent) {
               const minSleep = 1000;
               const prevSleep = attempt === 0 ? 1000 : Math.pow(2, attempt) * 1000;
-              let backoffDelay = Math.min(15000, minSleep + Math.random() * (prevSleep * 2 - minSleep));
+              let backoffDelay = Math.min(8000, minSleep + Math.random() * (prevSleep * 2 - minSleep));
               
               const waitMatch = errMsg.match(/retry in\s+([0-9.]+)\s*s/i);
               if (waitMatch && waitMatch[1]) {
-                backoffDelay = Math.ceil(parseFloat(waitMatch[1])) * 1000 + 1000;
+                backoffDelay = Math.min(5000, Math.ceil(parseFloat(waitMatch[1])) * 1000 + 500);
               }
               
               console.warn(`[SERVER_GEMINI_CALL] Transient limit encountered on "${realModelId}". Sleeping for ${backoffDelay.toFixed(0)}ms before retrying (Attempt ${attempt + 1}/${maxRetries})...`);

@@ -17,6 +17,8 @@ import Navbar from './components/Navbar';
 import CourseList from './components/CourseList';
 import AuthScreen from './components/AuthScreen';
 import PWAInstallModal from './components/PWAInstallModal';
+import { FloatingInstallPrompt } from './components/FloatingInstallPrompt';
+import { PWADebugModal } from './components/PWADebugModal';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { triggerDirectInstall, getActivePromptEvent } from './lib/force-install';
 
@@ -47,6 +49,7 @@ export default function App() {
 function AppContent() {
   const { theme, setThemeById, currentThemeId } = useTheme();
   const [showPWAInstallModal, setShowPWAInstallModal] = useState(false);
+  const [showPWADebugModal, setShowPWADebugModal] = useState(false);
 
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -75,82 +78,60 @@ function AppContent() {
     }
   }, [userProfile, activeTab]);
 
-  // Pull to Refresh state definitions for multi-device instant sync
-  const [startY, setStartY] = useState<number | null>(null);
-  const [pullDistance, setPullDistance] = useState(0);
-  const [isSyncing, setIsSyncing] = useState(false);
-
-  useEffect(() => {
-    const handleTouchStart = (e: TouchEvent) => {
-      // Do not allow pull to refresh if Sırça Test Player is active or body scroll is locked
-      if ((window as any).isSircaTestPlayerActive || document.body.style.overflow === 'hidden') {
-        setStartY(null);
-        return;
-      }
-      // Trigger only at the top of page scroll
-      if (window.scrollY === 0) {
-        setStartY(e.touches[0].clientY);
-      } else {
-        setStartY(null);
-      }
-    };
-
-    const handleTouchMove = (e: TouchEvent) => {
-      if ((window as any).isSircaTestPlayerActive || document.body.style.overflow === 'hidden') {
-        return;
-      }
-      if (startY === null || isSyncing) return;
-      const currentY = e.touches[0].clientY;
-      const distance = currentY - startY;
-      
-      if (distance > 0) {
-        // Dragging downwards
-        setPullDistance(Math.min(distance * 0.4, 120)); // Soft resistance index
-      }
-    };
-
-    const handleTouchEnd = async () => {
-      if (startY === null || isSyncing) return;
-      
-      if (pullDistance > 75) {
-        setIsSyncing(true);
-        setPullDistance(80); // Keep loading bar pinned
-        
-        try {
-          const { clearLocalCacheButKeepAuth } = await import('./firebase');
-          clearLocalCacheButKeepAuth();
-          
-          const { getGlobalContentVersion } = await import('./firebase');
-          await getGlobalContentVersion(true); // Force parameter makes it check Firestore immediately
-          
-          setTimeout(() => {
-            window.location.reload();
-          }, 1000);
-        } catch (error) {
-          console.error("Manual refresh gesture error:", error);
-          setIsSyncing(false);
-          setPullDistance(0);
-        }
-      } else {
-        setPullDistance(0);
-      }
-      setStartY(null);
-    };
-
-    window.addEventListener('touchstart', handleTouchStart, { passive: true });
-    window.addEventListener('touchmove', handleTouchMove, { passive: true });
-    window.addEventListener('touchend', handleTouchEnd);
-
-    return () => {
-      window.removeEventListener('touchstart', handleTouchStart);
-      window.removeEventListener('touchmove', handleTouchMove);
-      window.removeEventListener('touchend', handleTouchEnd);
-    };
-  }, [startY, pullDistance, isSyncing]);
-
-
   // Auto check for updates on PWA when app gains focus or visibility state changes to visible
   useEffect(() => {
+    (window as any).openPWADebug = () => {
+      setShowPWADebugModal(true);
+    };
+
+    const handlePWADebugOpen = () => {
+      setShowPWADebugModal(true);
+    };
+
+    const handleOpenInstallModal = () => {
+      setShowPWAInstallModal(true);
+    };
+
+    window.addEventListener('open-pwa-debug', handlePWADebugOpen);
+    window.addEventListener('open-pwa-install-modal', handleOpenInstallModal);
+
+    // Auto check for autoInstall query parameter (when opened from iframe to escape sandbox)
+    if (typeof window !== 'undefined') {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('autoInstall') === '1' && window.self === window.top) {
+        const newUrl = new URL(window.location.href);
+        newUrl.searchParams.delete('autoInstall');
+        window.history.replaceState({}, '', newUrl.toString());
+
+        setTimeout(async () => {
+          let promptEvent = getActivePromptEvent();
+          if (!promptEvent) {
+            let attempts = 0;
+            await new Promise<void>((resolve) => {
+              const checkInterval = setInterval(() => {
+                attempts++;
+                promptEvent = getActivePromptEvent();
+                if (promptEvent || attempts >= 30) {
+                  clearInterval(checkInterval);
+                  resolve();
+                }
+              }, 100);
+            });
+          }
+
+          if (promptEvent && typeof promptEvent.prompt === 'function') {
+            triggerDirectInstall(
+              () => console.log('[AutoInstall] Installed successfully'),
+              () => console.log('[AutoInstall] Dismissed'),
+              () => setShowPWAInstallModal(true)
+            );
+          } else {
+            setShowPWAInstallModal(true);
+          }
+        }, 400);
+      }
+    }
+
     const handleUpdateCheck = async () => {
       if ('serviceWorker' in navigator) {
         try {
@@ -185,6 +166,8 @@ function AppContent() {
 
     return () => {
       clearInterval(intervalId);
+      window.removeEventListener('open-pwa-debug', handlePWADebugOpen);
+      window.removeEventListener('open-pwa-install-modal', handleOpenInstallModal);
       document.removeEventListener('visibilitychange', visibilityHandler);
       window.removeEventListener('focus', handleUpdateCheck);
     };
@@ -604,29 +587,33 @@ function AppContent() {
 
 
   if (!user) {
-    return <AuthScreen onLogin={handleLogin} />;
+    return (
+      <>
+        <FloatingInstallPrompt />
+        <PWAInstallModal
+          isOpen={showPWAInstallModal}
+          onClose={() => setShowPWAInstallModal(false)}
+        />
+        <PWADebugModal
+          isOpen={showPWADebugModal}
+          onClose={() => setShowPWADebugModal(false)}
+        />
+        <AuthScreen onLogin={handleLogin} />
+      </>
+    );
   }
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans">
+      <FloatingInstallPrompt />
       <PWAInstallModal
         isOpen={showPWAInstallModal}
         onClose={() => setShowPWAInstallModal(false)}
       />
-      {/* Pull To Refresh Loader Visual Block */}
-      {pullDistance > 0 && (
-        <div 
-          style={{ height: `${pullDistance}px` }}
-          className="fixed top-0 left-0 right-0 z-[9999] bg-gradient-to-b from-amber-500/10 to-transparent flex items-center justify-center overflow-hidden transition-all duration-75 pointer-events-none"
-        >
-          <div className="bg-white border border-amber-200 shadow-2xl px-5 py-2.5 rounded-full flex items-center space-x-2.5 backdrop-blur-md">
-            <RefreshCw className={`w-3.5 h-3.5 text-amber-600 ${isSyncing ? 'animate-spin' : ''}`} style={{ transform: isSyncing ? undefined : `rotate(${pullDistance * 3.5}deg)` }} />
-            <span className="text-[9px] font-black text-neutral-800 uppercase tracking-widest leading-none select-none">
-              {isSyncing ? 'Sırça Önbelleği Eşitleniyor...' : 'Eşitlemek İçin Kaydır'}
-            </span>
-          </div>
-        </div>
-      )}
+      <PWADebugModal
+        isOpen={showPWADebugModal}
+        onClose={() => setShowPWADebugModal(false)}
+      />
 
       <Navbar 
         userProfile={userProfile} 

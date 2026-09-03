@@ -1,6 +1,7 @@
 import React from 'react';
-import { BookOpen, Youtube, Instagram, ArrowRight, Sparkles } from 'lucide-react';
+import { BookOpen, Youtube, Instagram, ArrowRight, Sparkles, Download } from 'lucide-react';
 import { motion } from 'motion/react';
+import { triggerDirectInstall, getActivePromptEvent } from '../lib/force-install';
 
 interface AuthScreenProps {
   onLogin: () => void;
@@ -9,6 +10,30 @@ interface AuthScreenProps {
 export default function AuthScreen({ onLogin }: AuthScreenProps) {
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
+  const [isStandalone, setIsStandalone] = React.useState(false);
+
+  React.useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setIsStandalone(
+        window.matchMedia('(display-mode: standalone)').matches ||
+        (window.navigator as any).standalone === true ||
+        document.referrer.includes('android-app://')
+      );
+    }
+  }, []);
+
+  const handleInstallPWA = async () => {
+    let promptEvent = getActivePromptEvent();
+    if (promptEvent && typeof promptEvent.prompt === 'function') {
+      triggerDirectInstall(
+        () => console.log('[AuthScreen] PWA installed'),
+        () => console.log('[AuthScreen] PWA cancelled'),
+        () => window.dispatchEvent(new CustomEvent('open-pwa-install-modal'))
+      );
+    } else {
+      window.dispatchEvent(new CustomEvent('open-pwa-install-modal'));
+    }
+  };
 
   const handleLogin = async () => {
     setError(null);
@@ -104,6 +129,16 @@ export default function AuthScreen({ onLogin }: AuthScreenProps) {
             {!loading && <ArrowRight className="w-4 h-4 text-neutral-400 group-hover:text-white group-hover:translate-x-1 transition-all" style={{ color: '#64748b' }} />}
           </div>
         </button>
+
+        {!isStandalone && (
+          <button
+            onClick={handleInstallPWA}
+            className="w-full mt-3 py-3.5 px-6 rounded-2xl border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-extrabold text-xs uppercase tracking-wider transition-all flex items-center justify-center space-x-2 cursor-pointer shadow-sm active:scale-[0.98]"
+          >
+            <Download className="w-4 h-4 text-amber-400" />
+            <span>Uygulamayı Cihaza Yükle (PWA)</span>
+          </button>
+        )}
 
         {/* Social Links */}
         <div className="mt-8 sm:mt-12 pt-6 sm:pt-8 border-t border-white/10 flex items-center justify-center space-x-8 sm:space-x-10" style={{ borderColor: 'rgba(255,255,255,0.1)' }}>

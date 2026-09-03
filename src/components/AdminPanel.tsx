@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { db, handleFirestoreError, OperationType, isQuotaExceeded, updateContentVersion } from '../firebase';
 import { collection, onSnapshot, query, addDoc, deleteDoc, doc, updateDoc, setDoc, getDocs, getDoc, writeBatch, limit, orderBy, where } from 'firebase/firestore';
 import { Course, Lesson, Question, UserProfile, Test } from '../types';
@@ -14,7 +14,7 @@ import { safeMarkdownComponents } from '../lib/markdownUtils';
 import 'katex/dist/katex.min.css';
 import { formatExamText, cleanOptionText } from '../lib/textUtils';
 import { UPLOADER_MODELS } from '../constants';
-import QuestionUploader from './QuestionUploader';
+const QuestionUploader = React.lazy(() => import('./QuestionUploader'));
 import UserAccessManager from './UserAccessManager';
 import VocabularyManager from './VocabularyManager';
 import GlobalVocabularyManager from './GlobalVocabularyManager';
@@ -449,6 +449,412 @@ function BlindSolverDiagnostics({ solverDetails }: { solverDetails: any }) {
   );
 }
 
+function QuestionForm({ courseId, lessonId, testId, onSuccess, currentQuestionCount, initialData }: { courseId: string, lessonId: string, testId: string, onSuccess: () => void, currentQuestionCount: number, initialData?: Question }) {
+  const [text, setText] = useState(initialData?.text || '');
+  const [options, setOptions] = useState(initialData?.options || ['', '', '', '', '']);
+  const [correctAnswer, setCorrectAnswer] = useState(initialData?.correctAnswer || 0);
+  const [explanation, setExplanation] = useState(initialData?.explanation || '');
+  const [loading, setLoading] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const wrapSelection = (tag: string) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const selectedText = text.substring(start, end);
+    
+    if (start === end) return;
+
+    const newText = 
+      text.substring(0, start) + 
+      `<${tag}>${selectedText}</${tag}>` + 
+      text.substring(end);
+    
+    setText(newText);
+    
+    setTimeout(() => {
+      textarea.focus();
+      textarea.setSelectionRange(start, start + selectedText.length + tag.length * 2 + 5);
+    }, 0);
+  };
+
+  const handleSubmit = async () => {
+    if (!text.trim() || options.some(o => !o.trim())) {
+      alert('Lütfen tüm alanları doldurun.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const questionData = {
+        courseId,
+        lessonId,
+        testId,
+        text,
+        options,
+        correctAnswer,
+        explanation,
+        order: initialData ? (initialData.order ?? currentQuestionCount) : currentQuestionCount,
+        updatedAt: new Date().toISOString()
+      };
+
+      if (initialData?.id) {
+        await updateDoc(doc(db, 'courses', courseId, 'lessons', lessonId, 'questions', initialData.id), questionData);
+      } else {
+        await addDoc(collection(db, 'courses', courseId, 'lessons', lessonId, 'questions'), {
+          ...questionData,
+          createdAt: new Date().toISOString()
+        });
+      }
+      
+      await updateContentVersion(`courses/${courseId}/lessons/${lessonId}`);
+
+      if (!initialData) {
+        setText('');
+        setOptions(['', '', '', '', '']);
+        setCorrectAnswer(0);
+        setExplanation('');
+      }
+      onSuccess();
+    } catch (error) {
+      handleFirestoreError(error, initialData ? OperationType.UPDATE : OperationType.CREATE, `courses/${courseId}/lessons/${lessonId}/questions`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <div className="flex items-center justify-between ml-1">
+          <label className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Soru Metni</label>
+          <div className="flex items-center space-x-2">
+            <button 
+              onClick={() => wrapSelection('b')}
+              className="px-2 py-1 bg-neutral-100 hover:bg-neutral-200 rounded text-[10px] font-bold"
+              title="Kalın"
+            >
+              <b>B</b>
+            </button>
+            <button 
+              onClick={() => wrapSelection('u')}
+              className="px-2 py-1 bg-neutral-100 hover:bg-neutral-200 rounded text-[10px] font-bold"
+              title="Altı Çizili"
+            >
+              <u>U</u>
+            </button>
+          </div>
+        </div>
+        <textarea 
+          ref={textareaRef}
+          value={text}
+          onChange={e => setText(e.target.value)}
+          className="w-full p-4 bg-white rounded-2xl border border-neutral-100 focus:ring-2 focus:ring-neutral-900 text-sm font-bold min-h-[100px]"
+          placeholder="Soruyu buraya yazın..."
+        />
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {options.map((opt, idx) => (
+          <div key={idx} className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <label className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Seçenek {String.fromCharCode(65 + idx)}</label>
+              <button 
+                onClick={() => setCorrectAnswer(idx)}
+                className={`text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded-md transition-all ${
+                  correctAnswer === idx ? 'bg-emerald-500 text-white shadow-lg' : 'bg-neutral-200 text-neutral-500 hover:bg-neutral-300'
+                }`}
+              >
+                Doğru Cevap
+              </button>
+            </div>
+            <input 
+              value={opt}
+              onChange={e => {
+                const newOpts = [...options];
+                newOpts[idx] = e.target.value;
+                setOptions(newOpts);
+              }}
+              className={`w-full p-4 rounded-2xl border transition-all text-sm font-bold ${
+                correctAnswer === idx ? 'bg-emerald-50 border-emerald-200 focus:ring-emerald-500' : 'bg-white border-neutral-100 focus:ring-neutral-900'
+              }`}
+              placeholder={`Seçenek ${String.fromCharCode(65 + idx)}...`}
+            />
+          </div>
+        ))}
+      </div>
+
+      <div className="space-y-2">
+        <label className="text-[10px] font-black uppercase tracking-widest text-neutral-400 ml-1">Açıklama (Opsiyonel)</label>
+        <textarea 
+          value={explanation}
+          onChange={e => setExplanation(e.target.value)}
+          className="w-full p-4 bg-white rounded-2xl border border-neutral-100 focus:ring-2 focus:ring-neutral-900 text-sm font-bold h-24"
+          placeholder="Doğru cevabın açıklamasını buraya yazın..."
+        />
+      </div>
+
+      <button 
+        onClick={handleSubmit}
+        disabled={loading}
+        className="w-full bg-neutral-900 text-white py-4 rounded-2xl font-black text-[10px] uppercase tracking-[0.2em] hover:bg-blue-600 transition-all shadow-xl disabled:opacity-50"
+      >
+        {loading ? 'Kaydediliyor...' : 'Soruyu Kaydet'}
+      </button>
+    </div>
+  );
+}
+
+const MemoizedAdminQuestionCard = React.memo(function MemoizedAdminQuestionCard({
+  q,
+  idx,
+  isSelected,
+  isEditing,
+  fixingOptionId,
+  auditResult,
+  isBulkAuditing,
+  onToggleSelect,
+  onStartEdit,
+  onCancelEdit,
+  onSuccessEdit,
+  onFixQuestionText,
+  onFixOption,
+  onBulkAuditSetup,
+  onCopy,
+  onDelete,
+  selectedCourseId,
+  selectedLessonId,
+  selectedTestId,
+  totalQuestionsCount
+}: {
+  q: Question;
+  idx: number;
+  isSelected: boolean;
+  isEditing: boolean;
+  fixingOptionId: string | null;
+  auditResult?: any;
+  isBulkAuditing: boolean;
+  onToggleSelect: (id: string) => void;
+  onStartEdit: (id: string) => void;
+  onCancelEdit: () => void;
+  onSuccessEdit: () => void;
+  onFixQuestionText: (q: Question) => void;
+  onFixOption: (q: Question, oIdx: number) => void;
+  onBulkAuditSetup: (q: Question) => void;
+  onCopy: (q: Question) => void;
+  onDelete: (id: string) => void;
+  selectedCourseId: string;
+  selectedLessonId: string;
+  selectedTestId: string;
+  totalQuestionsCount: number;
+}) {
+  return (
+    <div className="bg-white p-6 rounded-[2rem] border border-neutral-100 shadow-sm hover:shadow-md transition-all group">
+      {isEditing ? (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between mb-4">
+            <h4 className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Soruyu Düzenle</h4>
+            <button 
+              onClick={onCancelEdit}
+              className="text-[10px] font-black uppercase tracking-widest text-red-500 hover:text-red-600"
+            >
+              İptal
+            </button>
+          </div>
+          <QuestionForm 
+            courseId={selectedCourseId} 
+            lessonId={selectedLessonId} 
+            testId={selectedTestId}
+            initialData={q}
+            onSuccess={onSuccessEdit} 
+            currentQuestionCount={totalQuestionsCount}
+          />
+        </div>
+      ) : (
+        <div className="flex items-start justify-between">
+          <div className="space-y-4 flex-1">
+            <div className="flex items-center space-x-3">
+              <input 
+                type="checkbox"
+                checked={isSelected}
+                onChange={() => onToggleSelect(q.id!)}
+                className="w-4 h-4 rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+              />
+              <span className="w-8 h-8 bg-neutral-900 text-white rounded-lg flex items-center justify-center font-black text-xs">{idx + 1}</span>
+              <div className="relative group/qtext prose prose-neutral max-w-none text-sm font-bold text-neutral-900 rounded-xl p-2 hover:bg-neutral-50 transition-colors w-full">
+                <ReactMarkdown 
+                  remarkPlugins={[remarkMath]}
+                  rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
+                  components={safeMarkdownComponents}
+                >
+                  {formatExamText(q.text)}
+                </ReactMarkdown>
+                {/* AI Soru Metni Düzeltme Butonu */}
+                <button
+                  onClick={() => onFixQuestionText(q)}
+                  disabled={fixingOptionId === `${q.id}-text`}
+                  className="absolute top-2 right-2 p-1.5 bg-neutral-100 hover:bg-blue-100 text-neutral-500 hover:text-blue-600 rounded-lg shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed z-10"
+                  title="Soru metnini AI ile yeniden oluştur/düzelt (Anlam bozukluğunu giderir)"
+                >
+                  {fixingOptionId === `${q.id}-text` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pl-2 sm:pl-11">
+              {(q.options || []).map((opt, oIdx) => (
+                <div 
+                  key={oIdx} 
+                  className={`relative p-3 rounded-xl text-xs font-bold border group/opt ${
+                    oIdx === q.correctAnswer 
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700' 
+                      : 'bg-neutral-50 border-neutral-100 text-neutral-500'
+                  }`}
+                >
+                  <div className="flex items-start space-x-1 pr-6">
+                    <span>{String.fromCharCode(65 + oIdx)})</span>
+                    <ReactMarkdown 
+                      remarkPlugins={[remarkMath]}
+                      rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
+                      components={safeMarkdownComponents}
+                    >
+                      {cleanOptionText(opt)}
+                    </ReactMarkdown>
+                  </div>
+                  {/* AI Düzeltme Butonu */}
+                  <button
+                    onClick={() => onFixOption(q, oIdx)}
+                    disabled={fixingOptionId === `${q.id}-${oIdx}`}
+                    className="absolute top-2 right-2 p-1.5 bg-neutral-100 hover:bg-blue-100 text-neutral-500 hover:text-blue-600 rounded-lg shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed z-10"
+                    title="Bu şıkkı AI ile yeniden oluştur/düzelt"
+                  >
+                    {fixingOptionId === `${q.id}-${oIdx}` ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              ))}
+            </div>
+            {q.explanation && (
+              <div className="pl-2 sm:pl-11 mt-2">
+                <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest">Açıklama:</p>
+                <p className="text-xs text-neutral-600 mt-1">{q.explanation}</p>
+              </div>
+            )}
+            {auditResult && (
+              <div className={`mt-4 pl-2 sm:pl-11 flex flex-col p-3 rounded-xl border ${auditResult.hasErrors ? 'bg-orange-50 border-orange-200' : 'bg-emerald-50 border-emerald-200'}`}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2">
+                    {auditResult.hasErrors ? (
+                      <AlertCircle className="w-4 h-4 text-orange-600" />
+                    ) : (
+                      <CheckCircle className="w-4 h-4 text-emerald-600" />
+                    )}
+                    <span className={`text-[10px] font-black uppercase tracking-widest ${auditResult.hasErrors ? 'text-orange-600' : 'text-emerald-600'}`}>
+                      {auditResult.hasErrors 
+                        ? (auditResult.issues?.some((i: string) => i.includes('başarıyla giderildi') || i.includes('yazılımsal olarak düzeltildi') || i.includes('Oto-Düzeltme') || i.includes('Kör Çözücü Tarafından Düzeltildi') || i.includes('Kör Çözücü Mantık Denetimi Hatası') || i.includes('Belirsizlik')) && !auditResult.issues?.some((i: string) => i.includes('Kör Çözücü Mantık Denetimi Hatası') || i.includes('Belirsizlik'))
+                            ? 'Sırça Akademisi Denetçileri Kusur Buldu & Düzeltti' 
+                            : (auditResult.issues?.some((i: string) => i.includes('Kör Çözücü Mantık Denetimi Hatası') || i.includes('Belirsizlik')) ? 'Kusur Buldu Fakat Model Zekası Düzeltemedi' : 'Sırça Akademisi Denetçileri Kusur Buldu & Düzeltti')
+                          )
+                        : 'Eğitmenler Kurulu Akreditasyonu: Kusursuz'}
+                    </span>
+                  </div>
+                  <span className="text-[8px] font-mono font-black uppercase px-2 py-0.5 bg-purple-100 text-purple-750 border border-purple-200 rounded flex items-center gap-1 shrink-0">
+                    🛡️ Öz Denetim: AKTİF & DOĞRULANDI
+                  </span>
+                </div>
+                {auditResult.hasErrors && (auditResult.issues || []).length > 0 && (
+                  <ul className="list-disc pl-5 mt-2 space-y-1">
+                    {(auditResult.issues || []).map((issue: string, idx: number) => (
+                      <li key={idx} className="text-xs text-orange-800 leading-relaxed font-semibold">{issue}</li>
+                    ))}
+                  </ul>
+                )}
+                {auditResult.fixedQuestion && (
+                  <div className="mt-3 border-t border-dashed border-neutral-300 pt-3 space-y-2">
+                    <div className="bg-neutral-900 text-neutral-100 rounded-xl p-3.5 flex flex-col space-y-2 border border-neutral-850">
+                      <span className="text-[9px] font-black uppercase text-emerald-400 tracking-wider flex items-center gap-1">
+                        ✍️ SIRÇA AKADEMİSİ HOCALARI DÜZELTİLMİŞ HALİ VE AKADEMİK ÇÖZÜM:
+                      </span>
+                      <div className="text-xs font-sans space-y-2">
+                        <div className="font-bold text-neutral-200 leading-snug">
+                          Soru: <span dangerouslySetInnerHTML={{ __html: auditResult.fixedQuestion.text || q.text }} />
+                        </div>
+                        <div className="pl-3 mt-1.5 space-y-1 text-neutral-300">
+                          {(auditResult.fixedQuestion.options || []).map((opt: string, oIdx: number) => {
+                            const isCorrect = oIdx === auditResult.fixedQuestion.correctAnswer;
+                            return (
+                              <div key={oIdx} className={`flex items-start gap-1 break-words py-0.5 px-1.5 rounded ${isCorrect ? 'text-emerald-300 font-bold bg-emerald-950/50 border border-emerald-800/20' : 'text-neutral-400'}`}>
+                                <span className="font-mono font-bold">{String.fromCharCode(65 + oIdx)})</span>
+                                <span dangerouslySetInnerHTML={{ __html: opt }} />
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {auditResult.fixedQuestion.explanation && (
+                          <div className="pt-2 border-t border-neutral-800 text-xs text-neutral-300 leading-relaxed mt-2 bg-purple-950/30 p-3 rounded-lg border border-purple-900/30">
+                            <span className="text-[9px] font-black text-purple-400 block uppercase mb-1">Eğitici Öğretici Çözüm Notu:</span>
+                            <p className="text-xs md:text-[11px]" dangerouslySetInnerHTML={{ __html: auditResult.fixedQuestion.explanation }} />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {auditResult.solverDetails && (
+                  <BlindSolverDiagnostics solverDetails={auditResult.solverDetails} />
+                )}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-col space-y-2 transition-all pl-2 border-l border-neutral-100 ml-2">
+            <button 
+              onClick={() => onBulkAuditSetup(q)}
+              disabled={isBulkAuditing}
+              title="AI Dedektör (Mantıklı İnceleme, Sıralama & Müfredat Hizalama)"
+              className="p-2 text-neutral-400 hover:text-purple-600 hover:bg-purple-50 rounded-xl transition-all disabled:opacity-50"
+            >
+              {isBulkAuditing ? (
+                <Loader2 className="w-5 h-5 animate-spin text-purple-500" />
+              ) : (
+                <ShieldCheck className="w-5 h-5 text-purple-500 hover:scale-110 duration-200" />
+              )}
+            </button>
+            <button 
+              onClick={() => onStartEdit(q.id!)}
+              className="p-2 text-neutral-400 hover:text-blue-500 hover:bg-blue-50 rounded-xl transition-all"
+              title="Cümleyi Düzenle/Düzelt"
+            >
+              <Edit2 className="w-5 h-5 text-blue-500" />
+            </button>
+            <button 
+              onClick={() => onCopy(q)}
+              className="p-2 text-neutral-400 hover:text-emerald-500 hover:bg-emerald-50 rounded-xl transition-all"
+              title="Soruyu Tüm Detaylarıyla Kopyala"
+            >
+              <Copy className="w-5 h-5 text-emerald-500" />
+            </button>
+            <button 
+              onClick={() => onDelete(q.id!)}
+              className="p-2 text-neutral-400 hover:text-red-500 hover:bg-red-50 rounded-xl transition-all"
+              title="Soruyu Sil"
+            >
+              <Trash2 className="w-5 h-5 text-red-400" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
 export default function AdminPanel() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
@@ -471,7 +877,37 @@ export default function AdminPanel() {
 
   const unassignedQuestions = React.useMemo(() => questions.filter(q => !q.testId || !tests.some(t => t.id === q.testId)), [questions, tests]);
   const selectedTestQuestions = React.useMemo(() => selectedTest ? questions.filter(q => q.testId === selectedTest.id) : [], [questions, selectedTest?.id]);
-  
+  const [adminQuestionsDisplayLimit, setAdminQuestionsDisplayLimit] = useState(25);
+
+  useEffect(() => {
+    setAdminQuestionsDisplayLimit(25);
+  }, [selectedTest?.id]);
+
+  const visibleTestQuestions = React.useMemo(() => {
+    return selectedTestQuestions.slice(0, adminQuestionsDisplayLimit);
+  }, [selectedTestQuestions, adminQuestionsDisplayLimit]);
+
+  const lessonsByParent = useMemo(() => {
+    const map = new Map<string | null, Lesson[]>();
+    for (const l of lessons) {
+      const pId = l.parentLessonId || null;
+      const list = map.get(pId) || [];
+      list.push(l);
+      map.set(pId, list);
+    }
+    return map;
+  }, [lessons]);
+
+  const hasChildrenMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const l of lessons) {
+      if (l.parentLessonId) {
+        map.set(l.parentLessonId, true);
+      }
+    }
+    return map;
+  }, [lessons]);
+
   const [activeView, setActiveView] = useState<'content' | 'users' | 'upload' | 'vocabulary' | 'global_vocabulary' | 'progress' | 'health' | 'settings'>('content');
   const [isExporting, setIsExporting] = useState(false);
   const [exportingLessonId, setExportingLessonId] = useState<string | null>(null);
@@ -479,6 +915,61 @@ export default function AdminPanel() {
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [selectedDiagnosticQIds, setSelectedDiagnosticQIds] = useState<Set<string>>(new Set());
   const [showDuplicateDetector, setShowDuplicateDetector] = useState(false);
+
+  const duplicateSimilarPairs = useMemo(() => {
+    if (!showDuplicateDetector || selectedTestQuestions.length === 0) return [];
+
+    const getWords = (textStr: string): Set<string> => {
+      if (!textStr) return new Set();
+      const normalized = textStr.toLowerCase()
+        .replace(/[^a-z0-9şçğüıö]/g, " ")
+        .replace(/\s+/g, " ");
+      return new Set(normalized.split(" ").filter(w => w.length > 2));
+    };
+
+    const precalculated = selectedTestQuestions.map((q, idx) => ({
+      q,
+      idx: idx + 1,
+      words: getWords(q.text || ''),
+      cleanedAnswer: cleanOptionText(String(q.options?.[q.correctAnswer ?? -1] || ''))
+    }));
+
+    const similarPairs: { q1: Question; idx1: number; q2: Question; idx2: number; ratio: number; sameAnswer: boolean }[] = [];
+
+    for (let i = 0; i < precalculated.length; i++) {
+      const item1 = precalculated[i];
+      if (item1.words.size === 0 && !item1.cleanedAnswer) continue;
+
+      for (let j = i + 1; j < precalculated.length; j++) {
+        const item2 = precalculated[j];
+
+        let ratio = 0;
+        if (item1.words.size > 0 && item2.words.size > 0) {
+          let intersectionCount = 0;
+          for (const w of item1.words) {
+            if (item2.words.has(w)) intersectionCount++;
+          }
+          const unionCount = item1.words.size + item2.words.size - intersectionCount;
+          ratio = unionCount > 0 ? intersectionCount / unionCount : 0;
+        }
+
+        const sameAnswer = (!!item1.cleanedAnswer && !!item2.cleanedAnswer && item1.cleanedAnswer === item2.cleanedAnswer);
+
+        if (ratio > 0.18 || sameAnswer) {
+          similarPairs.push({
+            q1: item1.q,
+            idx1: item1.idx,
+            q2: item2.q,
+            idx2: item2.idx,
+            ratio,
+            sameAnswer
+          });
+        }
+      }
+    }
+
+    return similarPairs;
+  }, [showDuplicateDetector, selectedTestQuestions]);
   const [showQuestionModal, setShowQuestionModal] = useState(false);
   const [questionAddMode, setQuestionAddMode] = useState<'manual' | 'bulk'>('manual');
   const [isAddingCourse, setIsAddingCourse] = useState(false);
@@ -594,24 +1085,26 @@ export default function AdminPanel() {
   const [auditReportText, setAuditReportText] = useState("");
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
   
-  const toggleQuestionDiagnosticSelection = (id: string) => {
+  const toggleQuestionDiagnosticSelection = useCallback((id: string) => {
     setSelectedDiagnosticQIds(prev => {
       const newSet = new Set(prev);
       if (newSet.has(id)) newSet.delete(id);
       else newSet.add(id);
       return newSet;
     });
-  };
+  }, []);
 
-  const toggleAllDiagnosticSelection = () => {
-    if (selectedDiagnosticQIds.size === selectedTestQuestions.length) {
-      setSelectedDiagnosticQIds(new Set());
-    } else {
-      setSelectedDiagnosticQIds(new Set(selectedTestQuestions.map(q => q.id)));
-    }
-  };
+  const toggleAllDiagnosticSelection = useCallback(() => {
+    setSelectedDiagnosticQIds(prev => {
+      if (prev.size === selectedTestQuestions.length) {
+        return new Set();
+      } else {
+        return new Set(selectedTestQuestions.map(q => q.id!));
+      }
+    });
+  }, [selectedTestQuestions]);
   
-  const handleOpenBulkAuditSetup = (customQs?: any[]) => {
+  const handleOpenBulkAuditSetup = useCallback((customQs?: any[]) => {
     if (!selectedCourse || !selectedLesson || selectedTestQuestions.length === 0) return;
     
     if (customQs && customQs.length > 0) {
@@ -663,7 +1156,49 @@ export default function AdminPanel() {
       setBulkAuditAlignDistribution(false);
     }
     setShowBulkAuditSetup(true);
-  };
+  }, [selectedCourse, selectedLesson, selectedTestQuestions, selectedDiagnosticQIds, selectedTest]);
+
+  const handleStartEdit = useCallback((id: string) => {
+    setEditingQuestionId(id);
+  }, []);
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingQuestionId(null);
+  }, []);
+
+  const handleSuccessEdit = useCallback(() => {
+    setEditingQuestionId(null);
+    fetchQuestionsForLesson();
+  }, [selectedCourse?.id, selectedLesson?.id]);
+
+  const handleBulkAuditSetupFromCard = useCallback((customQ: Question) => {
+    handleOpenBulkAuditSetup([customQ]);
+  }, [handleOpenBulkAuditSetup]);
+
+  const handleCopyCardQuestion = useCallback((customQ: Question) => {
+    const optionsLetters = ['A', 'B', 'C', 'D', 'E'];
+    let copyText = `${customQ.text}\n\n`;
+    (customQ.options || []).forEach((opt: string, i: number) => {
+      copyText += `${optionsLetters[i]}) ${opt}\n`;
+    });
+    if (customQ.options && customQ.correctAnswer >= 0 && customQ.correctAnswer < customQ.options.length) {
+      copyText += `\nDoğru Cevap: ${optionsLetters[customQ.correctAnswer]}\n`;
+    }
+    if (customQ.explanation) {
+      copyText += `\nÇözüm:\n${customQ.explanation}`;
+    }
+    navigator.clipboard.writeText(copyText).then(() => {
+      alert("Soru başarıyla kopyalandı!");
+    });
+  }, []);
+
+  const handleDeleteCardQuestion = useCallback(async (id: string) => {
+    if (!selectedCourse || !selectedLesson) return;
+    const confirmText = prompt('Bu soruyu silmek için "SİL" yazın:');
+    if (confirmText === 'SİL') {
+      await deleteDoc(doc(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions', id));
+    }
+  }, [selectedCourse?.id, selectedLesson?.id]);
 
   const getQuotaSettings = (modelId: string, apiTier: 'free' | 'paid', ecoMode?: boolean, totalQuestions: number = 1) => {
     const isPaid = apiTier === 'paid';
@@ -1227,7 +1762,7 @@ export default function AdminPanel() {
     }
   };
 
-  const handleAIFixQuestionText = async (q: Question) => {
+  const handleAIFixQuestionText = useCallback(async (q: Question) => {
     if (!selectedCourse || !selectedLesson) return;
     try {
       setFixingOptionId(`${q.id}-text`);
@@ -1242,9 +1777,9 @@ export default function AdminPanel() {
     } finally {
       setFixingOptionId(null);
     }
-  };
+  }, [selectedCourse, selectedLesson, aiFixModel]);
 
-  const handleAIFixOption = async (q: Question, oIdx: number) => {
+  const handleAIFixOption = useCallback(async (q: Question, oIdx: number) => {
     if (!selectedCourse || !selectedLesson) return;
     try {
       setFixingOptionId(`${q.id}-${oIdx}`);
@@ -1262,7 +1797,7 @@ export default function AdminPanel() {
     } finally {
       setFixingOptionId(null);
     }
-  };
+  }, [selectedCourse, selectedLesson, aiFixModel]);
   const [newLessonStoryTranslation, setNewLessonStoryTranslation] = useState('');
   const [selectedLessonIds, setSelectedLessonIds] = useState<string[]>([]);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
@@ -1816,39 +2351,42 @@ export default function AdminPanel() {
     }
   };
 
-  const handleBulkMove = async () => {
+  const handleBulkMove = useCallback(async () => {
     if (!selectedCourse || selectedLessonIds.length === 0) return;
     
-    const batch = writeBatch(db);
-    selectedLessonIds.forEach(id => {
-      const lessonRef = doc(db, 'courses', selectedCourse.id, 'lessons', id);
-      batch.update(lessonRef, { parentLessonId: bulkTargetParentId || null });
-    });
-    
     try {
-      await batch.commit();
-      for (const id of selectedLessonIds) {
-        await updateContentVersion(`courses/${selectedCourse.id}/lessons/${id}`);
+      const chunkSize = 400;
+      for (let i = 0; i < selectedLessonIds.length; i += chunkSize) {
+        const chunk = selectedLessonIds.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        chunk.forEach(id => {
+          const lessonRef = doc(db, 'courses', selectedCourse.id, 'lessons', id);
+          batch.update(lessonRef, { parentLessonId: bulkTargetParentId || null });
+        });
+        await batch.commit();
       }
-      await updateContentVersion(`courses/${selectedCourse.id}/lessons`);
-      if (bulkTargetParentId) {
-        await updateContentVersion(`courses/${selectedCourse.id}/lessons/${bulkTargetParentId}`);
-      }
+
+      await Promise.all([
+        ...selectedLessonIds.map(id => updateContentVersion(`courses/${selectedCourse.id}/lessons/${id}`)),
+        updateContentVersion(`courses/${selectedCourse.id}/lessons`),
+        bulkTargetParentId ? updateContentVersion(`courses/${selectedCourse.id}/lessons/${bulkTargetParentId}`) : Promise.resolve()
+      ]);
+
       setSelectedLessonIds([]);
       setIsSelectionMode(false);
       setBulkTargetParentId('');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `courses/${selectedCourse.id}/lessons`);
     }
-  };
+  }, [selectedCourse, selectedLessonIds, bulkTargetParentId]);
 
-  const toggleLessonSelection = (lessonId: string) => {
+  const toggleLessonSelection = useCallback((lessonId: string) => {
     setSelectedLessonIds(prev => 
       prev.includes(lessonId) 
         ? prev.filter(id => id !== lessonId) 
         : [...prev, lessonId]
     );
-  };
+  }, []);
 
   const [isAddingTest, setIsAddingTest] = useState(false);
   const [editingTest, setEditingTest] = useState<Test | null>(null);
@@ -2270,13 +2808,20 @@ export default function AdminPanel() {
             exit={{ opacity: 0, x: 20 }}
             className="-mx-4 md:-mx-0 md:-mt-4"
           >
-            <QuestionUploader 
-              courses={courses} 
-              lessons={lessons} 
-              selectedCourse={selectedCourse} 
-              selectedLesson={selectedLesson} 
-              tests={tests}
-            />
+            <React.Suspense fallback={
+              <div className="p-16 flex flex-col items-center justify-center space-y-4 bg-white rounded-[2rem] border border-neutral-100 shadow-sm min-h-[300px]">
+                <Loader2 className="w-8 h-8 animate-spin text-neutral-400" />
+                <span className="text-xs font-bold text-neutral-500 uppercase tracking-widest">Toplu Soru Modülü Yükleniyor...</span>
+              </div>
+            }>
+              <QuestionUploader 
+                courses={courses} 
+                lessons={lessons} 
+                selectedCourse={selectedCourse} 
+                selectedLesson={selectedLesson} 
+                tests={tests}
+              />
+            </React.Suspense>
           </motion.div>
         )}
         {activeView === 'settings' && (
@@ -2632,8 +3177,10 @@ export default function AdminPanel() {
                   </div>
                 ) : (
                   <>
-                    {(function renderLessons(parentId: string | null = null, depth = 0) {
-                      const filteredLessons = lessons.filter(l => (l.parentLessonId || null) === parentId);
+                    {(function renderLessons(parentId: string | null = null, depth = 0, visited = new Set<string>()) {
+                      if (depth > 20) return null;
+                      const candidates = lessonsByParent.get(parentId) || [];
+                      const filteredLessons = candidates.filter(l => !visited.has(l.id));
                       
                       if (filteredLessons.length === 0) return null;
 
@@ -2642,7 +3189,10 @@ export default function AdminPanel() {
                           depth === 1 ? 'border-blue-200/50' : depth === 2 ? 'border-amber-200/50' : 'border-purple-200/50'
                         } flex flex-col gap-3 relative before:absolute before:-top-4 before:left-[-2px] before:w-[-2px] before:h-4 before:bg-white` : "flex flex-col gap-3"}>
                           {filteredLessons.map((lesson, idx) => {
-                            const hasChildren = lessons.some(l => l.parentLessonId === lesson.id);
+                            const nextVisited = new Set(visited);
+                            nextVisited.add(lesson.id);
+                            const children = lessonsByParent.get(lesson.id) || [];
+                            const hasChildren = children.some(l => !nextVisited.has(l.id));
                             const isExpanded = expandedLessons[lesson.id] ?? false;
                             const isSelected = selectedLesson?.id === lesson.id;
 
@@ -2995,7 +3545,7 @@ export default function AdminPanel() {
                                     </div>
                                   </div>
                                 </div>
-                                {isExpanded && renderLessons(lesson.id, depth + 1)}
+                                {isExpanded && renderLessons(lesson.id, depth + 1, nextVisited)}
                               </div>
                             );
                           })}
@@ -3891,7 +4441,7 @@ export default function AdminPanel() {
                           </div>
                           <div className="flex bg-white p-1 rounded-xl border border-neutral-200">
                             <button 
-                              onClick={() => setQuestionAddMode('manual')}
+                              onClick={() => React.startTransition(() => setQuestionAddMode('manual'))}
                               className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${
                                 questionAddMode === 'manual' ? 'bg-neutral-900 text-white shadow-lg' : 'text-neutral-400 hover:text-neutral-600'
                               }`}
@@ -3899,7 +4449,7 @@ export default function AdminPanel() {
                               Manuel
                             </button>
                             <button 
-                              onClick={() => setQuestionAddMode('bulk')}
+                              onClick={() => React.startTransition(() => setQuestionAddMode('bulk'))}
                               className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${
                                 questionAddMode === 'bulk' ? 'bg-neutral-900 text-white shadow-lg' : 'text-neutral-400 hover:text-neutral-600'
                               }`}
@@ -3921,15 +4471,22 @@ export default function AdminPanel() {
                           }} 
                         />
                       ) : (
-                        <QuestionUploader 
-                          courses={courses}
-                          lessons={lessons}
-                          selectedCourse={selectedCourse}
-                          selectedLesson={selectedLesson}
-                          tests={tests}
-                          initialTestId={selectedTest.id}
-                          embedded={true}
-                        />
+                        <React.Suspense fallback={
+                          <div className="p-12 flex flex-col items-center justify-center space-y-3 bg-white rounded-2xl border border-neutral-200 min-h-[240px]">
+                            <Loader2 className="w-6 h-6 animate-spin text-neutral-400" />
+                            <span className="text-xs font-bold text-neutral-500 uppercase tracking-widest">Toplu Yükleme Masası Hazırlanıyor...</span>
+                          </div>
+                        }>
+                          <QuestionUploader 
+                            courses={courses}
+                            lessons={lessons}
+                            selectedCourse={selectedCourse}
+                            selectedLesson={selectedLesson}
+                            tests={tests}
+                            initialTestId={selectedTest.id}
+                            embedded={true}
+                          />
+                        </React.Suspense>
                       )}
                     </div>
 
@@ -4123,42 +4680,7 @@ export default function AdminPanel() {
                           </div>
                           
                           {(() => {
-                            const getWords = (textStr: string): Set<string> => {
-                              if (!textStr) return new Set();
-                              const normalized = textStr.toLowerCase()
-                                .replace(/[^a-z0-9şçğüıö]/g, " ")
-                                .replace(/\s+/g, " ");
-                              return new Set(normalized.split(" ").filter(w => w.length > 2));
-                            };
-
-                            const calculateJaccardSimilarity = (text1: string, text2: string): number => {
-                              const w1 = getWords(text1);
-                              const w2 = getWords(text2);
-                              if (w1.size === 0 || w2.size === 0) return 0;
-                              const intersection = new Set([...w1].filter(x => w2.has(x)));
-                              const union = new Set([...w1, ...w2]);
-                              return intersection.size / union.size;
-                            };
-
-                            const similarPairs: { q1: Question; idx1: number; q2: Question; idx2: number; ratio: number; sameAnswer: boolean }[] = [];
-                            
-                            for (let i = 0; i < selectedTestQuestions.length; i++) {
-                              for (let j = i + 1; j < selectedTestQuestions.length; j++) {
-                                const q1 = selectedTestQuestions[i];
-                                const q2 = selectedTestQuestions[j];
-                                const ratio = calculateJaccardSimilarity(q1.text || '', q2.text || '');
-                                
-                                const a1 = q1.options?.[q1.correctAnswer ?? -1] || '';
-                                const a2 = q2.options?.[q2.correctAnswer ?? -1] || '';
-                                const sameAnswer = (a1 && a2 && cleanOptionText(String(a1)) === cleanOptionText(String(a2)));
-                                
-                                if (ratio > 0.18 || sameAnswer) {
-                                  similarPairs.push({ q1, idx1: i + 1, q2, idx2: j + 1, ratio, sameAnswer });
-                                }
-                              }
-                            }
-
-                            if (similarPairs.length === 0) {
+                            if (duplicateSimilarPairs.length === 0) {
                               return (
                                 <div className="py-8 text-center text-emerald-800 text-[10px] font-black uppercase tracking-widest bg-emerald-50 rounded-2xl border border-dashed border-emerald-200">
                                   ✓ Harika! Bu sınavda çakışan veya mükerrer soru bulunamadı. Sınav %100 özgün!
@@ -4169,11 +4691,11 @@ export default function AdminPanel() {
                             return (
                               <div className="space-y-4">
                                 <p className="text-[10px] text-rose-700 font-bold uppercase tracking-wider">
-                                  Tarayıcımız bu sınavda toplam <b>{similarPairs.length} adet</b> çakışan, mükerrer veya aynı doğru cevabı/odağı paylaşan soru kümesi tespit etti:
+                                  Tarayıcımız bu sınavda toplam <b>{duplicateSimilarPairs.length} adet</b> çakışan, mükerrer veya aynı doğru cevabı/odağı paylaşan soru kümesi tespit etti:
                                 </p>
                                 
                                 <div className="grid gap-4 max-h-[350px] overflow-y-auto pr-2">
-                                  {similarPairs.map((pair, pIdx) => (
+                                  {duplicateSimilarPairs.map((pair, pIdx) => (
                                     <div key={pIdx} className="bg-white p-4 rounded-2xl border border-rose-100 shadow-sm flex flex-col md:flex-row items-stretch justify-between gap-4 hover:border-rose-200 transition-all">
                                       <div className="flex-1 space-y-3">
                                         <div className="flex items-center space-x-2">
@@ -4242,233 +4764,63 @@ export default function AdminPanel() {
                           Bu test için henüz soru eklenmemiş.
                         </div>
                       ) : (
-                        <div className="grid gap-4">
-                          {selectedTestQuestions.map((q, idx) => (
-                            <div key={q.id} className="bg-white p-6 rounded-[2rem] border border-neutral-100 shadow-sm hover:shadow-md transition-all group">
-                              {editingQuestionId === q.id ? (
-                                <div className="space-y-6">
-                                  <div className="flex items-center justify-between mb-4">
-                                    <h4 className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Soruyu Düzenle</h4>
-                                    <button 
-                                      onClick={() => setEditingQuestionId(null)}
-                                      className="text-[10px] font-black uppercase tracking-widest text-red-500 hover:text-red-600"
-                                    >
-                                      İptal
-                                    </button>
-                                  </div>
-                                  <QuestionForm 
-                                    courseId={selectedCourse.id} 
-                                    lessonId={selectedLesson.id} 
-                                    testId={selectedTest.id}
-                                    initialData={q}
-                                    onSuccess={() => {
-                                      setEditingQuestionId(null);
-                                      fetchQuestionsForLesson();
-                                    }} 
-                                    currentQuestionCount={questions.length}
-                                  />
-                                </div>
-                              ) : (
-                                <div className="flex items-start justify-between">
-                                  <div className="space-y-4 flex-1">
-                                    <div className="flex items-center space-x-3">
-                                      <input 
-                                        type="checkbox"
-                                        checked={selectedDiagnosticQIds.has(q.id)}
-                                        onChange={() => toggleQuestionDiagnosticSelection(q.id)}
-                                        className="w-4 h-4 rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                                      />
-                                      <span className="w-8 h-8 bg-neutral-900 text-white rounded-lg flex items-center justify-center font-black text-xs">{idx + 1}</span>
-                                      <div className="relative group/qtext prose prose-neutral max-w-none text-sm font-bold text-neutral-900 rounded-xl p-2 hover:bg-neutral-50 transition-colors w-full">
-                                        <ReactMarkdown 
-                                          remarkPlugins={[remarkMath]}
-                                          rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
-                                          components={safeMarkdownComponents}
-                                        >
-                                          {formatExamText(q.text)}
-                                        </ReactMarkdown>
-                                        {/* AI Soru Metni Düzeltme Butonu */}
-                                        <button
-                                          onClick={() => handleAIFixQuestionText(q)}
-                                          disabled={fixingOptionId === `${q.id}-text`}
-                                          className="absolute top-2 right-2 p-1.5 bg-neutral-100 hover:bg-blue-100 text-neutral-500 hover:text-blue-600 rounded-lg shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed z-10"
-                                          title="Soru metnini AI ile yeniden oluştur/düzelt (Anlam bozukluğunu giderir)"
-                                        >
-                                          {fixingOptionId === `${q.id}-text` ? (
-                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                          ) : (
-                                            <Sparkles className="w-3.5 h-3.5" />
-                                          )}
-                                        </button>
-                                      </div>
-                                    </div>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pl-2 sm:pl-11">
-                                      {(q.options || []).map((opt, oIdx) => (
-                                        <div 
-                                          key={oIdx} 
-                                          className={`relative p-3 rounded-xl text-xs font-bold border group/opt ${
-                                            oIdx === q.correctAnswer 
-                                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700' 
-                                              : 'bg-neutral-50 border-neutral-100 text-neutral-500'
-                                          }`}
-                                        >
-                                          <div className="flex items-start space-x-1 pr-6">
-                                            <span>{String.fromCharCode(65 + oIdx)})</span>
-                                            <ReactMarkdown 
-                                              remarkPlugins={[remarkMath]}
-                                              rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
-                                              components={safeMarkdownComponents}
-                                            >
-                                              {cleanOptionText(opt)}
-                                            </ReactMarkdown>
-                                          </div>
-                                          {/* AI Düzeltme Butonu */}
-                                          <button
-                                            onClick={() => handleAIFixOption(q, oIdx)}
-                                            disabled={fixingOptionId === `${q.id}-${oIdx}`}
-                                            className="absolute top-2 right-2 p-1.5 bg-neutral-100 hover:bg-blue-100 text-neutral-500 hover:text-blue-600 rounded-lg shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed z-10"
-                                            title="Bu şıkkı AI ile yeniden oluştur/düzelt"
-                                          >
-                                            {fixingOptionId === `${q.id}-${oIdx}` ? (
-                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                            ) : (
-                                              <Sparkles className="w-3.5 h-3.5" />
-                                            )}
-                                          </button>
-                                        </div>
-                                      ))}
-                                    </div>
-                                    {q.explanation && (
-                                      <div className="pl-2 sm:pl-11 mt-2">
-                                        <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest">Açıklama:</p>
-                                        <p className="text-xs text-neutral-600 mt-1">{q.explanation}</p>
-                                      </div>
-                                    )}
-                                    {auditResults[q.id!] && (
-                                      <div className={`mt-4 pl-2 sm:pl-11 flex flex-col p-3 rounded-xl border ${auditResults[q.id!].hasErrors ? 'bg-orange-50 border-orange-200' : 'bg-emerald-50 border-emerald-200'}`}>
-                                        <div className="flex items-center justify-between">
-                                          <div className="flex items-center space-x-2">
-                                            {auditResults[q.id!].hasErrors ? (
-                                              <AlertCircle className="w-4 h-4 text-orange-600" />
-                                            ) : (
-                                              <CheckCircle className="w-4 h-4 text-emerald-600" />
-                                            )}
-                                            <span className={`text-[10px] font-black uppercase tracking-widest ${auditResults[q.id!].hasErrors ? 'text-orange-600' : 'text-emerald-600'}`}>
-                                              {auditResults[q.id!].hasErrors 
-                                                ? (auditResults[q.id!].issues?.some(i => i.includes('başarıyla giderildi') || i.includes('yazılımsal olarak düzeltildi') || i.includes('Oto-Düzeltme') || i.includes('Kör Çözücü Tarafından Düzeltildi') || i.includes('Kör Çözücü Mantık Denetimi Hatası') || i.includes('Belirsizlik')) && !auditResults[q.id!].issues?.some(i => i.includes('Kör Çözücü Mantık Denetimi Hatası') || i.includes('Belirsizlik'))
-                                                    ? 'Sırça Akademisi Denetçileri Kusur Buldu & Düzeltti' 
-                                                    : (auditResults[q.id!].issues?.some(i => i.includes('Kör Çözücü Mantık Denetimi Hatası') || i.includes('Belirsizlik')) ? 'Kusur Buldu Fakat Model Zekası Düzeltemedi' : 'Sırça Akademisi Denetçileri Kusur Buldu & Düzeltti')
-                                                  )
-                                                : 'Eğitmenler Kurulu Akreditasyonu: Kusursuz'}
-                                            </span>
-                                          </div>
-                                          <span className="text-[8px] font-mono font-black uppercase px-2 py-0.5 bg-purple-100 text-purple-750 border border-purple-200 rounded flex items-center gap-1 shrink-0">
-                                            🛡️ Öz Denetim: AKTİF & DOĞRULANDI
-                                          </span>
-                                        </div>
-                                        {auditResults[q.id!].hasErrors && (auditResults[q.id!].issues || []).length > 0 && (
-                                          <ul className="list-disc pl-5 mt-2 space-y-1">
-                                            {(auditResults[q.id!].issues || []).map((issue, idx) => (
-                                              <li key={idx} className="text-xs text-orange-800 leading-relaxed font-semibold">{issue}</li>
-                                            ))}
-                                          </ul>
-                                        )}
-                                        {auditResults[q.id!].fixedQuestion && (
-                                          <div className="mt-3 border-t border-dashed border-neutral-300 pt-3 space-y-2">
-                                            <div className="bg-neutral-900 text-neutral-100 rounded-xl p-3.5 flex flex-col space-y-2 border border-neutral-850">
-                                              <span className="text-[9px] font-black uppercase text-emerald-400 tracking-wider flex items-center gap-1">
-                                                ✍️ SIRÇA AKADEMİSİ HOCALARI DÜZELTİLMİŞ HALİ VE AKADEMİK ÇÖZÜM:
-                                              </span>
-                                              <div className="text-xs font-sans space-y-2">
-                                                <div className="font-bold text-neutral-200 leading-snug">
-                                                  Soru: <span dangerouslySetInnerHTML={{ __html: auditResults[q.id!].fixedQuestion.text || q.text }} />
-                                                </div>
-                                                <div className="pl-3 mt-1.5 space-y-1 text-neutral-300">
-                                                  {(auditResults[q.id!].fixedQuestion.options || []).map((opt: string, oIdx: number) => {
-                                                    const isCorrect = oIdx === auditResults[q.id!].fixedQuestion.correctAnswer;
-                                                    return (
-                                                      <div key={oIdx} className={`flex items-start gap-1 break-words py-0.5 px-1.5 rounded ${isCorrect ? 'text-emerald-300 font-bold bg-emerald-950/50 border border-emerald-800/20' : 'text-neutral-400'}`}>
-                                                        <span className="font-mono font-bold">{String.fromCharCode(65 + oIdx)})</span>
-                                                        <span dangerouslySetInnerHTML={{ __html: opt }} />
-                                                      </div>
-                                                    );
-                                                  })}
-                                                </div>
-                                                {auditResults[q.id!].fixedQuestion.explanation && (
-                                                  <div className="pt-2 border-t border-neutral-800 text-xs text-neutral-300 leading-relaxed mt-2 bg-purple-950/30 p-3 rounded-lg border border-purple-900/30">
-                                                    <span className="text-[9px] font-black text-purple-400 block uppercase mb-1">Eğitici Öğretici Çözüm Notu:</span>
-                                                    <p className="text-xs md:text-[11px]" dangerouslySetInnerHTML={{ __html: auditResults[q.id!].fixedQuestion.explanation }} />
-                                                  </div>
-                                                )}
-                                              </div>
-                                            </div>
-                                          </div>
-                                        )}
-                                        {auditResults[q.id!].solverDetails && (
-                                          <BlindSolverDiagnostics solverDetails={auditResults[q.id!].solverDetails} />
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                  <div className="flex flex-col space-y-2 transition-all pl-2 border-l border-neutral-100 ml-2">
-                                    <button 
-                                      onClick={() => handleOpenBulkAuditSetup([q])}
-                                      disabled={isBulkAuditing}
-                                      title="AI Dedektör (Mantıklı İnceleme, Sıralama & Müfredat Hizalama)"
-                                      className="p-2 text-neutral-400 hover:text-purple-600 hover:bg-purple-50 rounded-xl transition-all disabled:opacity-50"
-                                    >
-                                      {isBulkAuditing ? (
-                                        <Loader2 className="w-5 h-5 animate-spin text-purple-500" />
-                                      ) : (
-                                        <ShieldCheck className="w-5 h-5 text-purple-500 hover:scale-110 duration-200" />
-                                      )}
-                                    </button>
-                                    <button 
-                                      onClick={() => setEditingQuestionId(q.id!)}
-                                      className="p-2 text-neutral-400 hover:text-blue-500 hover:bg-blue-50 rounded-xl transition-all"
-                                      title="Cümleyi Düzenle/Düzelt"
-                                    >
-                                      <Edit2 className="w-5 h-5 text-blue-500" />
-                                    </button>
-                                    <button 
-                                      onClick={() => {
-                                        const optionsLetters = ['A', 'B', 'C', 'D', 'E'];
-                                        let copyText = `${q.text}\n\n`;
-                                        (q.options || []).forEach((opt, i) => {
-                                          copyText += `${optionsLetters[i]}) ${opt}\n`;
-                                        });
-                                        if (q.options && q.correctAnswer >= 0 && q.correctAnswer < q.options.length) {
-                                          copyText += `\nDoğru Cevap: ${optionsLetters[q.correctAnswer]}\n`;
-                                        }
-                                        if (q.explanation) {
-                                          copyText += `\nÇözüm:\n${q.explanation}`;
-                                        }
-                                        navigator.clipboard.writeText(copyText).then(() => {
-                                          alert("Soru başarıyla kopyalandı!");
-                                        });
-                                      }}
-                                      className="p-2 text-neutral-400 hover:text-emerald-500 hover:bg-emerald-50 rounded-xl transition-all"
-                                      title="Soruyu Tüm Detaylarıyla Kopyala"
-                                    >
-                                      <Copy className="w-5 h-5 text-emerald-500" />
-                                    </button>
-                                    <button 
-                                      onClick={async () => {
-                                        const confirmText = prompt('Bu soruyu silmek için "SİL" yazın:');
-                                        if (confirmText === 'SİL') {
-                                          await deleteDoc(doc(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'questions', q.id!));
-                                        }
-                                      }}
-                                      className="p-2 text-neutral-400 hover:text-red-500 hover:bg-red-50 rounded-xl transition-all"
-                                      title="Soruyu Sil"
-                                    >
-                                      <Trash2 className="w-5 h-5 text-red-400" />
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
+                        <div className="space-y-4">
+                          <div className="grid gap-4">
+                            {visibleTestQuestions.map((q, idx) => (
+                              <MemoizedAdminQuestionCard
+                                key={q.id || idx}
+                                q={q}
+                                idx={idx}
+                                isSelected={selectedDiagnosticQIds.has(q.id)}
+                                isEditing={editingQuestionId === q.id}
+                                fixingOptionId={fixingOptionId}
+                                auditResult={auditResults[q.id!]}
+                                isBulkAuditing={isBulkAuditing}
+                                onToggleSelect={toggleQuestionDiagnosticSelection}
+                                onStartEdit={handleStartEdit}
+                                onCancelEdit={handleCancelEdit}
+                                onSuccessEdit={handleSuccessEdit}
+                                onFixQuestionText={handleAIFixQuestionText}
+                                onFixOption={handleAIFixOption}
+                                onBulkAuditSetup={handleBulkAuditSetupFromCard}
+                                onCopy={handleCopyCardQuestion}
+                                onDelete={handleDeleteCardQuestion}
+                                selectedCourseId={selectedCourse.id}
+                                selectedLessonId={selectedLesson.id}
+                                selectedTestId={selectedTest.id}
+                                totalQuestionsCount={questions.length}
+                              />
+                            ))}
+                          </div>
+
+                          {selectedTestQuestions.length > adminQuestionsDisplayLimit && (
+                            <div className="p-4 bg-neutral-100 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left mt-4 border border-neutral-200">
+                              <div>
+                                <p className="text-xs font-bold text-neutral-800">
+                                  Toplam {selectedTestQuestions.length} sorudan ilk {adminQuestionsDisplayLimit} tanesi gösteriliyor.
+                                </p>
+                                <p className="text-[10px] text-neutral-500 font-medium">
+                                  (Yüksek performans ve donmasız deneyim için sorular optimize edilerek listelenir)
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setAdminQuestionsDisplayLimit(prev => Math.min(selectedTestQuestions.length, prev + 25))}
+                                  className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white rounded-xl text-[11px] font-bold shadow-sm transition-all cursor-pointer"
+                                >
+                                  +25 Soru Daha Göster
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setAdminQuestionsDisplayLimit(selectedTestQuestions.length)}
+                                  className="px-4 py-2 bg-white hover:bg-neutral-200 text-neutral-700 rounded-xl text-[11px] font-bold border border-neutral-200 transition-all cursor-pointer"
+                                >
+                                  Tümünü Göster ({selectedTestQuestions.length})
+                                </button>
+                              </div>
                             </div>
-                          ))}
+                          )}
                         </div>
                       )}
                     </div>
@@ -5502,160 +5854,3 @@ function OrphanedQuestionsList({ courseId }: { courseId: string }) {
   );
 }
 
-function QuestionForm({ courseId, lessonId, testId, onSuccess, currentQuestionCount, initialData }: { courseId: string, lessonId: string, testId: string, onSuccess: () => void, currentQuestionCount: number, initialData?: Question }) {
-  const [text, setText] = useState(initialData?.text || '');
-  const [options, setOptions] = useState(initialData?.options || ['', '', '', '', '']);
-  const [correctAnswer, setCorrectAnswer] = useState(initialData?.correctAnswer || 0);
-  const [explanation, setExplanation] = useState(initialData?.explanation || '');
-  const [loading, setLoading] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  const wrapSelection = (tag: string) => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const selectedText = text.substring(start, end);
-    
-    if (start === end) return;
-
-    const newText = 
-      text.substring(0, start) + 
-      `<${tag}>${selectedText}</${tag}>` + 
-      text.substring(end);
-    
-    setText(newText);
-    
-    setTimeout(() => {
-      textarea.focus();
-      textarea.setSelectionRange(start, start + selectedText.length + tag.length * 2 + 5);
-    }, 0);
-  };
-
-  const handleSubmit = async () => {
-    if (!text.trim() || options.some(o => !o.trim())) {
-      alert('Lütfen tüm alanları doldurun.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const questionData = {
-        courseId,
-        lessonId,
-        testId,
-        text,
-        options,
-        correctAnswer,
-        explanation,
-        order: initialData ? (initialData.order ?? currentQuestionCount) : currentQuestionCount,
-        updatedAt: new Date().toISOString()
-      };
-
-      if (initialData?.id) {
-        await updateDoc(doc(db, 'courses', courseId, 'lessons', lessonId, 'questions', initialData.id), questionData);
-      } else {
-        await addDoc(collection(db, 'courses', courseId, 'lessons', lessonId, 'questions'), {
-          ...questionData,
-          createdAt: new Date().toISOString()
-        });
-      }
-      
-      await updateContentVersion(`courses/${courseId}/lessons/${lessonId}`);
-
-      if (!initialData) {
-        setText('');
-        setOptions(['', '', '', '', '']);
-        setCorrectAnswer(0);
-        setExplanation('');
-      }
-      onSuccess();
-    } catch (error) {
-      handleFirestoreError(error, initialData ? OperationType.UPDATE : OperationType.CREATE, `courses/${courseId}/lessons/${lessonId}/questions`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className="space-y-2">
-        <div className="flex items-center justify-between ml-1">
-          <label className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Soru Metni</label>
-          <div className="flex items-center space-x-2">
-            <button 
-              onClick={() => wrapSelection('b')}
-              className="px-2 py-1 bg-neutral-100 hover:bg-neutral-200 rounded text-[10px] font-bold"
-              title="Kalın"
-            >
-              <b>B</b>
-            </button>
-            <button 
-              onClick={() => wrapSelection('u')}
-              className="px-2 py-1 bg-neutral-100 hover:bg-neutral-200 rounded text-[10px] font-bold"
-              title="Altı Çizili"
-            >
-              <u>U</u>
-            </button>
-          </div>
-        </div>
-        <textarea 
-          ref={textareaRef}
-          value={text}
-          onChange={e => setText(e.target.value)}
-          className="w-full p-4 bg-white rounded-2xl border border-neutral-100 focus:ring-2 focus:ring-neutral-900 text-sm font-bold min-h-[100px]"
-          placeholder="Soruyu buraya yazın..."
-        />
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {options.map((opt, idx) => (
-          <div key={idx} className="space-y-2">
-            <div className="flex items-center justify-between px-1">
-              <label className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Seçenek {String.fromCharCode(65 + idx)}</label>
-              <button 
-                onClick={() => setCorrectAnswer(idx)}
-                className={`text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded-md transition-all ${
-                  correctAnswer === idx ? 'bg-emerald-500 text-white shadow-lg' : 'bg-neutral-200 text-neutral-500 hover:bg-neutral-300'
-                }`}
-              >
-                Doğru Cevap
-              </button>
-            </div>
-            <input 
-              value={opt}
-              onChange={e => {
-                const newOpts = [...options];
-                newOpts[idx] = e.target.value;
-                setOptions(newOpts);
-              }}
-              className={`w-full p-4 rounded-2xl border transition-all text-sm font-bold ${
-                correctAnswer === idx ? 'bg-emerald-50 border-emerald-200 focus:ring-emerald-500' : 'bg-white border-neutral-100 focus:ring-neutral-900'
-              }`}
-              placeholder={`Seçenek ${String.fromCharCode(65 + idx)}...`}
-            />
-          </div>
-        ))}
-      </div>
-
-      <div className="space-y-2">
-        <label className="text-[10px] font-black uppercase tracking-widest text-neutral-400 ml-1">Açıklama (Opsiyonel)</label>
-        <textarea 
-          value={explanation}
-          onChange={e => setExplanation(e.target.value)}
-          className="w-full p-4 bg-white rounded-2xl border border-neutral-100 focus:ring-2 focus:ring-neutral-900 text-sm font-bold h-24"
-          placeholder="Doğru cevabın açıklamasını buraya yazın..."
-        />
-      </div>
-
-      <button 
-        onClick={handleSubmit}
-        disabled={loading}
-        className="w-full bg-neutral-900 text-white py-4 rounded-2xl font-black text-[10px] uppercase tracking-[0.2em] hover:bg-blue-600 transition-all shadow-xl disabled:opacity-50"
-      >
-        {loading ? 'Kaydediliyor...' : 'Soruyu Kaydet'}
-      </button>
-    </div>
-  );
-}

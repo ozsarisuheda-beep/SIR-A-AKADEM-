@@ -101,6 +101,24 @@ import { initializeForceInstall, getActivePromptEvent, clearActivePromptEvent } 
 // Initialize the force-install listeners early
 initializeForceInstall();
 
+// Expose debug console triggers
+(window as any).pwaDebug = () => {
+  if (typeof (window as any).openPWADebug === 'function') {
+    (window as any).openPWADebug();
+  } else {
+    window.dispatchEvent(new CustomEvent('open-pwa-debug'));
+  }
+  console.log('%c[PWA Debugger]%c Teşhis ve Doğrulama Modalı açıldı.', 'color: #f59e0b; font-weight: bold;', 'color: #ffffff;');
+};
+
+console.log(
+  '%c[PWA Debugger]%c Konsoldan manifest ve beforeinstallprompt durumunu test etmek için %cpwaDebug()%c komutunu çalıştırabilirsiniz.',
+  'color: #f59e0b; font-weight: bold;',
+  'color: #94a3b8;',
+  'color: #38bdf8; font-weight: bold; text-decoration: underline;',
+  'color: #94a3b8;'
+);
+
 // Auto-reload the page when a new service worker takes over (skipWaiting activates it)
 if ('serviceWorker' in navigator) {
   let refreshing = false;

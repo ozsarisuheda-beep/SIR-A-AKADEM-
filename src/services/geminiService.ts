@@ -63,8 +63,8 @@ const tokenBuckets: Record<string, ModelTokenBucket> = {};
 export function getBucketForModel(modelId: string): ModelTokenBucket {
   const normId = normalizeModelId(modelId);
   if (!tokenBuckets[normId]) {
-    if (normId.includes("gemini-3.5-flash")) {
-      tokenBuckets[normId] = new ModelTokenBucket(15, 120); // Extremely generous 120 RPM, capacity 15 for Gemini 3.5 Flash
+    if (normId.includes("gemini-3.8-flash") || normId.includes("gemini-3.7-flash") || normId.includes("gemini-3.6-flash") || normId.includes("gemini-3.5-flash")) {
+      tokenBuckets[normId] = new ModelTokenBucket(15, 120); // Extremely generous 120 RPM, capacity 15 for Gemini 3.5/3.6/3.7/3.8 Flash
     } else if (normId.includes("pro")) {
       tokenBuckets[normId] = new ModelTokenBucket(1, 2); // 2 RPM max capacity 1
     } else if (normId.includes("lite")) {
@@ -176,7 +176,12 @@ export async function resilientGenerateContent(ai: any, req: any, retries = 10, 
       errMsg.includes("limit") ||
       errMsg.includes("too many requests") ||
       errMsg.includes("queries per day") ||
-      errMsg.includes("requests per day")
+      errMsg.includes("requests per day") ||
+      errMsg.includes("503") ||
+      errMsg.includes("high demand") ||
+      errMsg.includes("unavailable") ||
+      errMsg.includes("spikes in demand") ||
+      errMsg.includes("overloaded")
     );
     const isModelNotAvailable = (
       errMsg.includes("model not found") || 
@@ -187,13 +192,16 @@ export async function resilientGenerateContent(ai: any, req: any, retries = 10, 
 
     if (isLimitOrQuotaError || isModelNotAvailable) {
       const MODEL_FALLBACK_CHAINS: Record<string, string[]> = {
-        'gemini-3-flash-preview': ['gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
-        'gemini-3.1-flash-preview': ['gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
-        'gemini-3.1-flash-lite': ['gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-3-flash-preview', 'gemini-2.5-flash'],
-        'gemini-3.5-flash': ['gemini-3.1-flash-preview', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
-        'gemini-2.5-flash': ['gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'],
-        'gemini-3.1-pro-preview': ['gemini-2.5-pro', 'gemini-3.5-flash', 'gemini-3.1-flash-preview'],
-        'gemini-2.5-pro': ['gemini-3.1-pro-preview', 'gemini-3.5-flash', 'gemini-3.1-flash-preview']
+        'gemini-3-flash-preview': ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-2.5-flash'],
+        'gemini-3.8-flash': ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+        'gemini-3.7-flash': ['gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+        'gemini-3.6-flash': ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+        'gemini-3.1-flash-preview': ['gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+        'gemini-3.1-flash-lite': ['gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-2.5-flash'],
+        'gemini-3.5-flash': ['gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+        'gemini-2.5-flash': ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-preview', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'],
+        'gemini-3.1-pro-preview': ['gemini-2.5-pro', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-preview'],
+        'gemini-2.5-pro': ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-preview']
       };
 
       const chain = MODEL_FALLBACK_CHAINS[modelId] || [];
@@ -360,6 +368,9 @@ function normalizeModelId(modelId: string, isVisionTask: boolean = false): strin
   if (mid.includes('gemini-3.1-flash-preview')) return 'gemini-3.1-flash-preview';
   if (mid.includes('gemini-3.1-flash-lite')) return 'gemini-3.1-flash-lite';
   
+  if (mid.includes('gemini-3.8-flash') || mid.includes('3.8-flash') || mid.includes('3.8 flash') || mid.includes('3.8')) return 'gemini-3.8-flash';
+  if (mid.includes('gemini-3.7-flash') || mid.includes('3.7-flash') || mid.includes('3.7 flash')) return 'gemini-3.7-flash';
+  if (mid.includes('gemini-3.6-flash') || mid.includes('3.6-flash') || mid.includes('3.6 flash')) return 'gemini-3.6-flash';
   if (mid.includes('gemini-3.5-flash')) return 'gemini-3.5-flash';
   if (mid.includes('gemini-2.5-flash')) return 'gemini-2.5-flash';
   if (mid.includes('gemini-2.5-pro')) return 'gemini-2.5-pro';
@@ -1127,23 +1138,78 @@ export async function extractQuestionsFromImage(base64Image: string, modelId: st
   }
 }
 
-export async function extractTextFromImages(images: string[], modelId: string = "gemini-3-flash-preview", customPrompt?: string): Promise<string> {
+export async function extractTextFromImages(
+  images: string[], 
+  modelId: string = "gemini-3-flash-preview", 
+  customPrompt?: string,
+  onProgress?: (current: number, total: number, message: string) => void
+): Promise<string> {
   try {
-    const defaultPrompt = "Görsellerdeki veya belgedeki TÜM yazılı bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları ve çözümlerini) hiçbir ekleme, uydurma veya değiştirme yapmadan, otomatik yeni sorular oluşturmaya veya formatı değiştirmeye çalışmadan, tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. Belgede/Görselde yer almayan hiçbir bilgiyi veya soruyu kendinden üretme. Eğer birden fazla görsel varsa aralarına --- ekle.";
-    const parts: any[] = [{ text: customPrompt || defaultPrompt }];
+    if (!images || images.length === 0) return "";
 
-    images.forEach(img => {
-      const mimeType = img.match(/data:([^;]+);/)?.[1] || "image/jpeg";
-      parts.push({
-        inlineData: {
-          data: img.split(',')[1] || img,
-          mimeType: mimeType
-        }
+    const defaultPrompt = "Görsellerdeki veya belgedeki TÜM yazılı bilgileri (ders notları, konu anlatımları, başlıklar, paragraflar, maddeler, tablolar veya eğer varsa soruları, seçenekleri ve çözümlerini) hiçbir soru veya seçeneği atlamadan tam olarak orijinal yapısıyla, harfiyen, eksiksiz ve mükemmel bir düz metin/markdown biçiminde çıkar. ÖZELLİKLE dikkat et:\n1. Türkçe kelimelerdeki harfleri ve heceleri asla ayrık yazma (Örn: 'ba ş ka' yerine 'başka', 'd ü ş ünüyorum' yerine 'düşünüyorum', 'de ğ il' yerine 'değil' yaz).\n2. Geometri, matematik, harita, grafik veya şekilli sorularda (şekil altındaki veya yanındaki soru metinleri, geometrik eşitlikler ve A, B, C, D, E seçenekleri) kesinlikle atlanmamalı, her bir soru kendi soru numarasıyla (ör. 57., 58. vb.) ve seçenekleriyle eksiksiz yazılmalıdır.";
+    const prompt = customPrompt || defaultPrompt;
+
+    // Tekli veya ikili görseller için doğrudan hızlı çözümleme
+    if (images.length <= 2) {
+      if (onProgress) onProgress(1, images.length, `AI ${images.length} görseli analiz ediyor...`);
+      const parts: any[] = [{ text: prompt }];
+
+      images.forEach(img => {
+        const mimeType = img.match(/data:([^;]+);/)?.[1] || "image/jpeg";
+        parts.push({
+          inlineData: {
+            data: img.split(',')[1] || img,
+            mimeType: mimeType
+          }
+        });
       });
-    });
 
-    const contents = [{ role: "user", parts }];
-    return await callGeminiDirect(contents, "", modelId);
+      const contents = [{ role: "user", parts }];
+      return await callGeminiDirect(contents, "", modelId);
+    }
+
+    // 3 ve daha fazla görsel için: Bellek şişmesini ve kota aşımını önleyen dinamik mikro-paketleme (batching)
+    const results: string[] = [];
+    const batchSize = 2;
+    const totalBatches = Math.ceil(images.length / batchSize);
+
+    for (let b = 0; b < totalBatches; b++) {
+      const batchImages = images.slice(b * batchSize, (b + 1) * batchSize);
+      const startIdx = b * batchSize + 1;
+      const endIdx = Math.min((b + 1) * batchSize, images.length);
+      
+      if (onProgress) {
+        onProgress(endIdx, images.length, `Görsel ${startIdx}-${endIdx} / ${images.length} Yapay Zeka ile çözümleniyor...`);
+      }
+
+      const parts: any[] = [{ 
+        text: `${prompt}\n(Not: Bu işlem çoklu sayfalardan oluşan bir belgenin ${startIdx}-${endIdx}. görselleridir. Sadece bu görsellerdeki metinleri harfiyen çıkar.)` 
+      }];
+
+      batchImages.forEach(img => {
+        const mimeType = img.match(/data:([^;]+);/)?.[1] || "image/jpeg";
+        parts.push({
+          inlineData: {
+            data: img.split(',')[1] || img,
+            mimeType: mimeType
+          }
+        });
+      });
+
+      const contents = [{ role: "user", parts }];
+      const batchText = await callGeminiDirect(contents, "", modelId);
+      if (batchText && batchText.trim()) {
+        results.push(batchText.trim());
+      }
+
+      // Tarayıcı render döngüsünü rahatlatmak için kısa yield
+      if (b < totalBatches - 1) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+
+    return results.join("\n\n---\n\n");
   } catch (error: any) {
     console.error("OCR error:", error);
     throw error;

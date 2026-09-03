@@ -89,14 +89,21 @@ export const triggerDirectInstall = async (
 ): Promise<boolean> => {
   const isIframe = typeof window !== 'undefined' && window.self !== window.top;
   if (isIframe) {
-    // If inside iframe, open in a top-level tab to escape the sandbox
-    const url = new URL(window.location.href);
-    url.searchParams.delete('autoInstall');
+    // If inside iframe, open in a top-level tab to escape the sandbox using the public share URL
+    let targetOrigin = window.location.origin;
+    if (targetOrigin.includes('ais-dev-')) {
+      targetOrigin = targetOrigin.replace('ais-dev-', 'ais-pre-');
+    }
+    const url = new URL(targetOrigin || window.location.href);
+    url.searchParams.set('autoInstall', '1');
     window.open(url.toString(), '_blank');
     return false;
   }
 
-  const promptEvent = getActivePromptEvent();
+  let promptEvent = getActivePromptEvent();
+  if (promptEvent && promptEvent.detail && typeof promptEvent.detail.prompt === 'function') {
+    promptEvent = promptEvent.detail;
+  }
   
   if (promptEvent && typeof promptEvent.prompt === 'function') {
     try {

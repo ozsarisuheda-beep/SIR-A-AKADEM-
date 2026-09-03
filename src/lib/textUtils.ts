@@ -1,5 +1,29 @@
 
 /**
+ * PDF font kodlamasından kaynaklanan veya OCR sırasında harfleri/heceleri ayrık çıkan Türkçe metinleri onarır.
+ * Örneğin: "a ş a ğ ı d a k i" -> "aşağıdaki", "k ı l a r" -> "kılar", "d ü ş ü n ü y o r u m" -> "düşünüyorum"
+ * Gerçek kelimeleri (örn: "Okur için", "başka şeydir", "altı çizili") ve seçenekleri (A, B, C...) ASLA birbirine yapıştırmaz.
+ */
+export const repairDisjointedTurkishText = (text: string): string => {
+  if (!text) return "";
+  let repaired = text;
+
+  // A) Satır sonu tireli kelime birleştirme (Örn: şey-\ndir -> şeydir, aşa-\nğıdaki -> aşağıdaki)
+  repaired = repaired.replace(/([a-zçğıiöşüA-ZÇĞİÖŞÜ]+)-\s*\n\s*([a-zçğıiöşüA-ZÇĞİÖŞÜ]+)/gi, '$1$2');
+
+  // B) Sadece ardışık tekil ayrık harfleri birleştir (Örn: "a ş a ğ ı d a k i" -> "aşağıdaki", "k ı l a r" -> "kılar", "d ü ş ü n ü y o r u m" -> "düşünüyorum")
+  repaired = repaired.replace(/(?:^|(?<=\s))([a-zçğıiöşü])(?:\s+([a-zçğıiöşü])){2,}(?=\s|[.,!?;:]|$)/gi, (match) => {
+    const letters = match.trim().split(/\s+/);
+    if (letters.length >= 3 && letters.every(l => l.length === 1)) {
+      return letters.join("");
+    }
+    return match;
+  });
+
+  return repaired;
+};
+
+/**
  * STRICT FORMATTING (AGENTS.md Rule 6)
  * Kritik sınav anahtar kelimelerini (yanlıştır, değildir, hangisidir, vb.) 
  * ve Romen rakamlı öncülleri (I-, II-) otomatik olarak <b><u> formatında yap.
@@ -7,8 +31,11 @@
 export const formatExamText = (text: string, isOption: boolean = false) => {
   if (!text) return "";
   
+  // Önce ayrık çıkan Türkçe harf/hece hatalarını onar
+  let formatted = repairDisjointedTurkishText(text);
+
   // Remove known footer/header noise (with flexibility for OCR errors like extra spaces)
-  let formatted = text
+  formatted = formatted
     .replace(/(?:P[\s]*O[\s]*L[\s]*[İI][\s]*S[\s]*M[\s]*E[\s]*V[\s]*Z[\s]*U[\s]*A[\s]*T[\s]*[Iİ][\s\S]{0,100}?)?H[\s]*A[\s]*Z[\s]*I[\s]*R[\s]*L[\s]*A[\s]*Y[\s]*A[\s]*N[\s]*:?[\s]*Ş[\s]*[UÜ][\s]*H[\s]*E[\s]*D[\s]*A[\s]*S[\s]*[Iİ][\s]*R[\s]*Ç[\s]*A/gi, '');
 
   if (!isOption) {

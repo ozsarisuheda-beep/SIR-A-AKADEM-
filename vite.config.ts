@@ -18,14 +18,14 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: false,
-        includeAssets: ['icon.svg', 'pwa-192x192.png', 'pwa-512x512.png', 'manifest.webmanifest'],
+        includeAssets: ['icon.svg', 'pwa-192x192.png', 'pwa-maskable-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'apple-touch-icon.png', 'manifest.webmanifest', 'manifest.json'],
         devOptions: {
           enabled: true,
           type: 'module'
         },
         manifest: {
           name: 'SIRÇA AKADEMİ',
-          short_name: 'SırçaAkademi',
+          short_name: 'Sırça Akademi',
           description: 'Sırça Akademi Eğitim Platformu - KPSS, PAEM, YDS ve Sınav Hazırlık',
           theme_color: '#0b0f19',
           background_color: '#0b0f19',
@@ -33,7 +33,7 @@ export default defineConfig(({ mode }) => {
           id: '/',
           scope: '/',
           display: 'standalone',
-          display_override: ['standalone', 'minimal-ui'],
+          orientation: 'portrait-primary',
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -42,7 +42,7 @@ export default defineConfig(({ mode }) => {
               purpose: 'any'
             },
             {
-              src: '/pwa-192x192.png',
+              src: '/pwa-maskable-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'maskable'
@@ -54,7 +54,7 @@ export default defineConfig(({ mode }) => {
               purpose: 'any'
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable'
@@ -71,10 +71,52 @@ export default defineConfig(({ mode }) => {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'google-fonts-cache',
+                cacheName: 'google-fonts-stylesheets',
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365
+                },
+                cacheableResponse: {
+                  statuses: [0, 200]
+                }
+              }
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-fonts-webfonts',
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 365
+                },
+                cacheableResponse: {
+                  statuses: [0, 200]
+                }
+              }
+            },
+            {
+              urlPattern: /^https:\/\/(?:firebasestorage\.googleapis\.com|storage\.googleapis\.com)\/.*/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'firebase-storage-media',
+                expiration: {
+                  maxEntries: 200,
+                  maxAgeSeconds: 60 * 60 * 24 * 60 // 60 days
+                },
+                cacheableResponse: {
+                  statuses: [0, 200]
+                }
+              }
+            },
+            {
+              urlPattern: /\.(?:pdf|png|jpg|jpeg|svg|webp|gif|mp3|ogg|wav)$/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'lesson-media-assets',
+                expiration: {
+                  maxEntries: 150,
+                  maxAgeSeconds: 60 * 60 * 24 * 30 // 30 days
                 },
                 cacheableResponse: {
                   statuses: [0, 200]

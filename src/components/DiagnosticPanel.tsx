@@ -12,8 +12,11 @@ import {
   RefreshCw, 
   Layers, 
   Check, 
-  HelpCircle 
+  HelpCircle,
+  Terminal,
+  Smartphone
 } from 'lucide-react';
+import { PWADebugModal } from './PWADebugModal';
 import { callGeminiDirect } from '../services/geminiService';
 import { db, auth, clearLocalCacheButKeepAuth } from '../firebase';
 import { collection, query, limit, getDocs, collectionGroup, updateDoc, doc } from 'firebase/firestore';
@@ -33,6 +36,7 @@ const DiagnosticPanel: React.FC = () => {
   const [isScanningQuestions, setIsScanningQuestions] = useState(false);
   const [isRepairingQuestions, setIsRepairingQuestions] = useState<string | null>(null); // Soru ID veya "all"
   const [scanMessage, setScanMessage] = useState("");
+  const [showPWADebug, setShowPWADebug] = useState(false);
 
   const runDiagnostics = async () => {
     setStatus('running');
@@ -288,14 +292,23 @@ Lütfen SADECE aşağıdaki JSON formatında veri döndür:
           <h3 className="text-xl font-black tracking-tighter text-neutral-900 uppercase">Sistem Teşhis & Sağlık Paneli</h3>
           <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest mt-1">Uygulamadaki AI, bağlantı ve veri bütünlüğü sorunlarını tespit edip anında onarın</p>
         </div>
-        <button 
-          onClick={runDiagnostics}
-          disabled={status === 'running'}
-          className="w-full md:w-auto px-6 py-3 bg-neutral-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-neutral-800 transition-all flex items-center justify-center gap-2 shadow-sm"
-        >
-          {status === 'running' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-          Bağlantı Teşhisini Başlat
-        </button>
+        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+          <button 
+            onClick={() => setShowPWADebug(true)}
+            className="px-5 py-3 bg-amber-50 text-amber-900 border border-amber-200/80 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-amber-100 transition-all flex items-center justify-center gap-2 shadow-sm"
+          >
+            <Smartphone className="w-4 h-4 text-amber-600" />
+            PWA & WebAPK Teşhisi
+          </button>
+          <button 
+            onClick={runDiagnostics}
+            disabled={status === 'running'}
+            className="px-6 py-3 bg-neutral-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-neutral-800 transition-all flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
+          >
+            {status === 'running' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            Bağlantı Teşhisini Başlat
+          </button>
+        </div>
       </div>
 
       {/* 2. Diag Results Cards */}
@@ -468,6 +481,12 @@ Lütfen SADECE aşağıdaki JSON formatında veri döndür:
           )}
         </div>
       )}
+
+      {/* PWA Debug Modal */}
+      <PWADebugModal 
+        isOpen={showPWADebug} 
+        onClose={() => setShowPWADebug(false)} 
+      />
     </div>
   );
 };

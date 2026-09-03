@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Download, Smartphone, Chrome, ShieldAlert, Sparkles, HelpCircle, Check, Info } from 'lucide-react';
+import { X, Download, Smartphone, Chrome, ShieldAlert, Sparkles, HelpCircle, Check, Info, Copy } from 'lucide-react';
 import { getBrowserContext, getActivePromptEvent, clearActivePromptEvent } from '../lib/force-install';
 
 interface PWAInstallModalProps {
@@ -17,6 +17,7 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
   const [nativePromptAvailable, setNativePromptAvailable] = useState(false);
   const [showGuideImmediately, setShowGuideImmediately] = useState(false);
   const [installStatus, setInstallStatus] = useState<'idle' | 'prompting' | 'success' | 'failed'>('idle');
+  const [isCopied, setIsCopied] = useState(false);
 
   const context = getBrowserContext();
 
@@ -26,6 +27,9 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
     // Detect browser context to auto-select the best guide tab
     if (context.isIos) {
       setActiveTab('ios');
+      setShowGuideImmediately(true);
+    } else if (context.isInApp) {
+      setActiveTab(context.isIos ? 'ios' : 'chrome');
       setShowGuideImmediately(true);
     } else if (context.isSamsung) {
       setActiveTab('samsung');
@@ -37,19 +41,18 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
       setActiveTab('general');
     }
 
+    if (context.isInApp || context.isIos) {
+      // In-app browsers and iOS Safari do not support beforeinstallprompt
+      setNativePromptAvailable(false);
+      setShowGuideImmediately(true);
+      return;
+    }
+
     // Check if native prompt is ready and poll every 200ms
-    let checkCount = 0;
     const checkPrompt = () => {
-      checkCount++;
       const promptEvent = getActivePromptEvent();
       if (promptEvent && typeof promptEvent.prompt === 'function') {
         setNativePromptAvailable(true);
-      } else {
-        setNativePromptAvailable(false);
-        // After 500ms (2 checks) without prompt, default to showing guide
-        if (checkCount >= 3) {
-          setShowGuideImmediately(true);
-        }
       }
     };
 
@@ -182,17 +185,42 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
               <motion.div 
                 initial={{ opacity: 0, y: -10 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="bg-rose-50 border border-rose-100 p-4 rounded-2xl space-y-2"
+                className="bg-rose-50 border border-rose-200 p-4 rounded-2xl space-y-3"
               >
                 <div className="flex items-center space-x-2 text-rose-800">
                   <ShieldAlert className="w-5 h-5 text-rose-500 flex-shrink-0 animate-bounce" />
                   <span className="font-black text-xs uppercase tracking-wider">UYGULAMA İÇİ TARAYICI TESPİT EDİLDİ</span>
                 </div>
                 <p className="text-xs text-rose-700 leading-relaxed font-medium">
-                  Bağlantıyı şu anda <span className="font-black">WhatsApp, Gmail, Instagram veya başka bir uygulama</span> içinden açtınız. Uygulama içi tarayıcılar (Webview) güvenlik sınırlandırmaları nedeniyle doğrudan ana ekrana yüklemeyi (WebAPK) tamamen engeller.
+                  Bağlantıyı <span className="font-black">Telegram, WhatsApp veya Instagram</span> içinden açtınız. Uygulama içi tarayıcılar (Webview) güvenlik nedeniyle otomatik yükleme penceresini engeller.
                 </p>
-                <div className="pt-1.5 border-t border-rose-200/40 text-rose-800 text-xs font-bold leading-relaxed">
-                  💡 <span className="font-black">ÇÖZÜM:</span> Sağ üst köşedeki <span className="font-black">üç noktaya (⋮ veya ⋯)</span> veya paylaş simgesine dokunup <span className="font-black">"Chrome ile Aç"</span> veya <span className="font-black">"Sistem Tarayıcısında Aç"</span> seçeneğini seçerek normal tarayıcıya geçiş yapın!
+                <div className="pt-2 border-t border-rose-200/60 text-rose-900 text-xs font-bold space-y-2">
+                  <div>
+                    💡 <span className="font-black">ÇÖZÜM 1:</span> Sağ üst köşedeki <span className="font-black">üç noktaya (⋮ veya ⋯)</span> dokunup <span className="font-black">"Chrome ile Aç"</span> veya <span className="font-black">"Safari ile Aç"</span>ı seçin.
+                  </div>
+                  <div>
+                    💡 <span className="font-black">ÇÖZÜM 2:</span> Aşağıdaki butona dokunarak linki kopyalayın ve Chrome ya da Safari'ye yapıştırıp açın:
+                  </div>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(window.location.href);
+                      setIsCopied(true);
+                      setTimeout(() => setIsCopied(false), 3000);
+                    }}
+                    className="w-full mt-1 py-2 px-3 bg-white border border-rose-300 hover:bg-rose-100/50 rounded-xl text-xs font-black text-rose-800 flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-600" />
+                        <span className="text-emerald-700">Bağlantı Panoya Kopyalandı!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4 text-rose-600" />
+                        <span>Bağlantıyı Kopyala (Chrome/Safari'de Aç)</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </motion.div>
             )}
@@ -214,29 +242,14 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
               </motion.div>
             ) : (
               <>
-                {/* Native Prompt Trigger & Confirmation Form */}
-                {!showGuideImmediately && nativePromptAvailable && (
+                {/* Native Install Action for Android / Desktop */}
+                {!context.isIos && (
                   <div className="space-y-4">
-                    <div className="bg-amber-50 rounded-2xl border border-amber-100 p-4 space-y-3">
-                      <div className="flex items-start space-x-3">
-                        <input
-                          id="install-approve"
-                          type="checkbox"
-                          checked={isInstallApproved}
-                          onChange={(e) => setIsInstallApproved(e.target.checked)}
-                          className="mt-1 w-4.5 h-4.5 text-amber-500 bg-neutral-100 border-neutral-300 rounded-lg focus:ring-amber-500 focus:ring-2 cursor-pointer"
-                        />
-                        <label htmlFor="install-approve" className="text-xs text-amber-800 font-bold leading-relaxed cursor-pointer select-none">
-                          Sırça Akademi'yi telefonuma orijinal bir uygulama (PWA) olarak eklemek ve yükleme onay penceresini başlatmak istiyorum.
-                        </label>
-                      </div>
-                    </div>
-
                     <button
                       onClick={handleNativeInstall}
-                      disabled={!isInstallApproved || installStatus === 'prompting'}
+                      disabled={installStatus === 'prompting'}
                       className={`w-full py-4 rounded-2xl font-black text-sm uppercase tracking-widest transition-all flex items-center justify-center gap-2 ${
-                        isInstallApproved && installStatus !== 'prompting'
+                        installStatus !== 'prompting'
                           ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-[0_8px_20px_rgba(249,115,22,0.25)] hover:scale-[1.01] active:scale-95 cursor-pointer'
                           : 'bg-neutral-100 text-neutral-400 cursor-not-allowed'
                       }`}
@@ -244,57 +257,37 @@ export default function PWAInstallModal({ isOpen, onClose, onSuccess }: PWAInsta
                       {installStatus === 'prompting' ? (
                         <>
                           <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                          <span>LÜTFEN BEKLEYİN...</span>
+                          <span>YÜKLEME BAŞLATILIYOR...</span>
                         </>
                       ) : (
                         <>
                           <Download className="w-5 h-5" />
-                          <span>KURULUMU ONAYLA VE BAŞLAT</span>
+                          <span>UYGULAMAYI ŞİMDİ YÜKLE</span>
                         </>
                       )}
                     </button>
 
-                    <div className="text-center">
-                      <button 
-                        onClick={() => setShowGuideImmediately(true)}
-                        className="text-xs text-neutral-500 hover:text-amber-500 font-bold underline transition-colors cursor-pointer"
-                      >
-                        Otomatik kurulum çalışmazsa, manuel rehberi göster
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Manual Visual Guide (Shown when prompt unavailable or requested) */}
-                {(showGuideImmediately || !nativePromptAvailable) && (
-                  <div className="space-y-4">
-                    {!nativePromptAvailable && (
+                    {installStatus === 'failed' && (
                       <div className="bg-amber-50 border border-amber-200/80 p-4 rounded-2xl space-y-2">
                         <div className="flex items-center space-x-2 text-amber-900 font-black text-xs uppercase tracking-wider">
                           <Info className="w-4.5 h-4.5 text-amber-600 flex-shrink-0 animate-pulse" />
-                          <span>Otomatik Yükleme Bildirimi Durduruldu</span>
+                          <span>Otomatik Açılır Pencere Görünmedi mi?</span>
                         </div>
-                        <p className="text-xs text-amber-800 leading-relaxed font-medium">
-                          Uygulama telefonunuzda daha önce silindiği veya önbellekte kaldığı için Chrome güvenlik kuralları gereği otomatik açılır pencereyi geçici olarak engellemiştir.
-                        </p>
-                        <div className="pt-2 border-t border-amber-200/60 text-xs font-bold text-amber-900 leading-relaxed">
-                          💡 <span className="font-black text-orange-600">3 SANİYEDE ÇÖZÜM:</span> Tarayıcınızın sağ üst köşesindeki <span className="font-black underline">üç noktaya (⋮)</span> dokunup <span className="font-black underline">"Uygulamayı Yükle"</span> veya <span className="font-black underline">"Ana Ekrana Ekle"</span> butonuna tıklayın. WebAPK indirmesi üst bildirim çubuğunuza anında düşecektir!
+                        <div className="text-xs font-bold text-amber-900 leading-relaxed">
+                          💡 <span className="font-black text-orange-600">3 SANİYEDE ÇÖZÜM:</span> Tarayıcınızın sağ üst köşesindeki <span className="font-black underline">üç noktaya (⋮)</span> dokunup <span className="font-black underline">"Uygulamayı Yükle"</span> veya <span className="font-black underline">"Ana Ekrana Ekle"</span> butonuna tıklayın. WebAPK indirmesi bildirim çubuğunuza anında düşecektir!
                         </div>
                       </div>
                     )}
+                  </div>
+                )}
 
+                {/* Manual Visual Guide */}
+                {(context.isIos || showGuideImmediately || installStatus === 'failed') && (
+                  <div className="space-y-4 pt-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-black text-neutral-800 uppercase tracking-wider flex items-center">
                         <Info className="w-4 h-4 text-amber-500 mr-1.5" /> Manuel Kurulum Kılavuzu
                       </span>
-                      {nativePromptAvailable && (
-                        <button 
-                          onClick={() => setShowGuideImmediately(false)}
-                          className="text-[10px] text-amber-500 hover:underline font-bold uppercase tracking-wider cursor-pointer"
-                        >
-                          ← Otomatik Ekrana Dön
-                        </button>
-                      )}
                     </div>
 
                     <p className="text-xs text-neutral-500 leading-relaxed font-medium">
