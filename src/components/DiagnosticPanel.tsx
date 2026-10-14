@@ -14,7 +14,8 @@ import {
   Check, 
   HelpCircle,
   Terminal,
-  Smartphone
+  Smartphone,
+  Bot
 } from 'lucide-react';
 import { PWADebugModal } from './PWADebugModal';
 import { callGeminiDirect } from '../services/geminiService';
@@ -295,10 +296,10 @@ Lütfen SADECE aşağıdaki JSON formatında veri döndür:
         <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
           <button 
             onClick={() => setShowPWADebug(true)}
-            className="px-5 py-3 bg-amber-50 text-amber-900 border border-amber-200/80 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-amber-100 transition-all flex items-center justify-center gap-2 shadow-sm"
+            className="px-5 py-3 bg-purple-50 text-purple-900 border border-purple-200/80 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-purple-100 transition-all flex items-center justify-center gap-2 shadow-sm"
           >
-            <Smartphone className="w-4 h-4 text-amber-600" />
-            PWA & WebAPK Teşhisi
+            <Bot className="w-4 h-4 text-purple-600 animate-pulse" />
+            PWA Teşhis Yapay Zekası
           </button>
           <button 
             onClick={runDiagnostics}
@@ -486,6 +487,7 @@ Lütfen SADECE aşağıdaki JSON formatında veri döndür:
       <PWADebugModal 
         isOpen={showPWADebug} 
         onClose={() => setShowPWADebug(false)} 
+        isAdmin={true}
       />
     </div>
   );

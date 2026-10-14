@@ -971,13 +971,22 @@ export async function callGeminiDirect(
         })
       });
 
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || errData.details || `Server error: ${response.status}`);
+      const responseText = await response.text();
+      let responseJson: any = null;
+      try {
+        responseJson = JSON.parse(responseText);
+      } catch (parseErr) {
+        if (!response.ok) {
+          throw new Error(`Sunucu zaman aşımına uğradı veya yanıt vermedi (${response.status}). Lütfen tekrar deneyin.`);
+        }
+        throw new Error("Sunucudan geçersiz yanıt formatı alındı. Lütfen tekrar deneyin.");
       }
 
-      const data = await response.json();
-      return data.text || "";
+      if (!response.ok) {
+        throw new Error(responseJson.error || responseJson.details || `Server error: ${response.status}`);
+      }
+
+      return responseJson.text || "";
     } catch (serverError: any) {
       console.error("[callGeminiDirect Proxy Error] Server request failed:", serverError);
       throw serverError;
@@ -1655,7 +1664,8 @@ export async function generateMaterialsFromContent(
     englishLevel?: string, 
     examType?: string, 
     isTopicOnly?: boolean, 
-    isVocabularyOnly?: boolean 
+    isVocabularyOnly?: boolean,
+    isNanobanaStyle?: boolean
   },
   images?: string[]
 ): Promise<any[]> {
@@ -1689,21 +1699,39 @@ export async function generateMaterialsFromContent(
         }
       };
     } else if (type === 'summary') {
+      const isAutoCount = !count || count <= 0;
+      const countInstruction = isAutoCount
+        ? `1. İÇERİĞİ ANLA VE TAM YETECEK KADAR KART OLUŞTUR [KRİTİK EMRİ]:
+           - Yüklenen belgenin / PDF dokümanının veya taranmış sayfaların tümünü derinlemesine analiz et.
+           - Belgedeki tüm alt başlıkları, temel prensipleri, kanun maddelerini, kritik sınav noktalarını ve formülleri eksiksiz tara.
+           - Konuyu adayın eksiksiz kavraması ve sınavda hiçbir detayı kaçırmaması için; içeriğin uzunluğuna ve bilgi yoğunluğuna göre TAM YETECEK KADAR (yapay bir sınır olmaksızın, her önemli alt başlığa veya kritik konuya 1 adet zengin kart/slayt düşecek şekilde ideal sayıda) bağımsız, zengin özet bilgi kartı oluştur. Ne eksik bilgi bırak ne de yapay tekrarlarla şişir.`
+        : `1. Kaynak içeriği derinlemesine analiz et ve öğrencinin sınavda tam 12'den vurabileceği, en yüksek soru potansiyeline sahip en fazla ${count} adet (veya içerik daha azsa tam yetecek kadar) bağımsız, zengin özet bilgi kartı oluştur.`;
+
       systemInstruction = `
-        Sen profesyonel bir KPSS ve ÖSYM sınavları eğitim uzmanı, müfredat hocası ve "Nokta Atışı Konu Anlatım Kartı / Ünite Özeti" hazırlama uzmanısın.
-        Görevin: Verilen kaynak metin, video altyazısı veya görsellerden; tamamen kullanıcının seçtiği sınava yönelik (özellikle ${context?.examType || 'KPSS'}, Tarih, Coğrafya, Vatandaşlık vb.) en can alıcı, nokta atışı ve çarpıcı konu özetleri çıkarmaktır.
+        Sen Türkiye'nin en iyi KPSS, PAEM, MİSYON ve ÖSYM sınavları başuzmanı, kıdemli müfredat hocası ve "Nanobana Pedagojik Konu Anlatım Slaytı / Ünite Özeti" hazırlama üstadısın.
+        Görevin: Verilen kaynak metin, PDF dokümanı, taranmış sayfalar veya ders notlarından; tamamen kullanıcının hazırlandığı sınava yönelik (özellikle ${context?.examType || 'KPSS/PAEM/MİSYON'}, Hukuk, Mevzuat, Anayasa, Tarih vb.) en can alıcı, nokta atışı, akılda kalıcı ve öğrencinin bir bakışta anlayacağı interaktif slayt ders notları oluşturmaktır.
 
         TALİMATLAR:
-        1. Kaynak içeriği analiz et ve öğrencinin sınavda tam 12'den vurabileceği, en çok soru potansiyeli olan en fazla ${count} adet bağımsız, çarpıcı özet bilgi kartı (slayt sayfası) oluştur.
-        2. Her bir kart için:
-           - Başlık ('title'): O karta ait konu odaklı kısa ve vurucu başlık (örn: "I. Göktürk Devleti'nin Kurucusu ve Özellikleri", "Vakıf Sisteminin Toplumsal Faydaları" vb.).
-           - İçerik ('content'): En can alıcı bilgileri içeren, sıkıcı paragraflardan uzak, çarpıcı listeler, maddeli açıklamalar ve akıcı bir anlatımla yazılmış Türkçe konu özeti metni.
-           - Açıklama/İpucu ('tip'): Konuyu akılda tutmayı kolaylaştıracak özel bir sınav ipucu veya "Bunu Sakın Unutma!" kutucuğu niteliğinde ek bilgi (örn: Hafıza şifresi, kodlama, dikkat edilmesi gereken kelime vb.).
-           - HAFIZA KODU ENTEGRASYONU [ÇOK ÖNEMLİ]: Eğer video içeriğinde veya kaynak metinde hoca/anlatıcı konuya dair bir hafıza kodu, zihinsel kodlama, akrostiş veya şifreleme yapmışsa; ilgili konu anlatımları konu başlığıyla alakalıysa bu hafıza kodu ek olarak 'tip' (Sınav İpucu ve Hafıza Kodları) bölümünde mutlaka yer almalıdır.
+        ${countInstruction}
+
+        2. NANOBANA YÖNTEMİ VE AKADEMİK SLAYT YAPISI [KRİTİK]:
+           - Her bir kart, adeta bir akademisyenin amfide öğrencilerine slayt üzerinden ders anlattığı görsel-pedagojik bir slayt sunumu niteliğinde olmalıdır ("Nanobana Yöntemi").
+           - Karmaşık kanun maddelerini, doktrin tartışmalarını veya kuru bilgileri; öğrencinin zihninde canlanacak şekilde sadeleştir, adım adım mantık akışına oturt ve slayt formatında sun.
+           - Metinler, ekranda her iki yana yaslı (bilateral justified) okunduğunda mükemmel bir akıcılık ve görsel estetik sağlayacak şekilde; temiz paragraflar, maddeli yapılar ve net ayrımlarla kurgulanmalıdır.
+
+        3. HER BİR KART İÇİN ZORUNLU ALANLAR:
+           - Başlık ('title'): Slayt başlığı niteliğinde kısa, net ve vurucu konu başlığı (örn: "2017 Anayasa Değişikliği ve Kanun Teklif Etme Yetkisi", "Bakanlar Kurulu'nun Kaldırılması ve CBK Rejimi" vb.).
+           - İçerik ('content'): Sıkıcı ve dağınık blok paragraflardan uzak; her iki yana yaslı okumaya uygun, çarpıcı maddeli açıklamalar, karşılaştırmalar ve şu özel vurgu etiketlerini içeren zengin Markdown metni:
+             * 📊 **SLAYT KAVRAMI & ÖZETİ:** Konunun ana fikrini ve öğrencinin ilk bakışta kavraması gereken temel çerçeveyi özetleyen pedagojik açıklama.
+             * 🎯 **SINAVDA ÇIKAR / KRİTİK BİLGİ:** Sınavda doğrudan soru olarak gelebilecek net kural, kanun veya madde.
+             * ⚠️ **DİKKAT / ÇELDİRİCİ TUZAĞI:** Öğrencilerin ve adayların en sık düştüğü yanılgı veya ÖSYM'nin kurduğu ters köşe tuzak.
+             * 🏛️ **MEVZUAT / DEĞİŞİKLİK:** İlgili kanun maddesi, tarih veya yasal dayanak bilgisi.
+           - Açıklama/İpucu ('tip'): "💡 NANOBANA HAFIZA KODU & ŞİFRELEME" kutucuğu niteliğinde ek bilgi (Akrostiş, zihinsel hafıza şifresi, formül, tekerleme veya kodlama).
+           - HAFIZA KODU ENTEGRASYONU [ÇOK ÖNEMLİ]: Eğer kaynakta bir hafıza kodu, tekerleme veya şifreleme varsa veya konuya uygun akılda kalıcı bir şifre üretilebiliyorsa bu hafıza kodu ek olarak 'tip' bölümünde mutlaka yer almalıdır.
 
         ALTIN KURAL (STRICT FORMATTING) [!!! ÇOK ÖNEMLİ !!!]:
-        Kritik sınav anahtar kelimelerini (yanlıştır, değildir, hangisidir, vb.) ve Romen rakamlı öncülleri (I-, II-) otomatik olarak HTML formatında kalın (<b>) ve altı çizili (<u>) olarak formatla. Kayserili, Osmanlı, Selçuklu gibi özel kelimeler ya da can alıcı kavramlar da <b> ile kalınlaşabilir.
-        Örnekler: "<u><b>yanlıştır</b></u>", "<u><b>değildir</b></u>", "<u><b>I-</b></u>", "<u><b>II-</b></u>", "<u><b>III-</b></u>", "<u><b>hangisidir</b></u>".
+        Kritik sınav anahtar kelimelerini (yanlıştır, değildir, hangisidir, yoktur, olamaz, zorunludur, hariçtir, vb.) ve Romen rakamlı öncülleri (I-, II-, III-) otomatik olarak HTML formatında kalın (<b>) ve altı çizili (<u>) olarak formatla.
+        Örnekler: "<u><b>yanlıştır</b></u>", "<u><b>değildir</b></u>", "<u><b>I-</b></u>", "<u><b>II-</b></u>", "<u><b>III-</b></u>", "<u><b>hangisidir</b></u>", "<u><b>yoktur</b></u>".
         Tüm metinleri bu kurala göre inanılmaz titizlikle biçimlendir. En can alıcı terimleri de kalın/altı çizili yaparak öğrencinin gözüne çarpmasını sağla.
       `;
       responseSchema = {
@@ -1774,19 +1802,27 @@ export async function generateMaterialsFromContent(
     }
 
     const contents: any[] = [];
+    const countText = count > 0 ? `${count} adet` : 'içerikteki konulara tam yetecek sayıda';
     if (images && images.length > 0) {
-      const parts: any[] = [{ text: contextPrompt + `Generate ${count} ${type} items based on these images.` }];
+      const parts: any[] = [{ 
+        text: contextPrompt + 
+          (content ? `[BELGE / OCR METİN NOTLARI]:\n${content}\n\n` : '') +
+          `Yüklenen PDF/belge sayfalarının görsellerini (OCR) ve içerikteki tüm detayları derinlemesine analiz et. Konulara tam yetecek sayıda (${countText}) ${type === 'summary' ? 'Nanobana pedagojik slayt konu özeti' : type} kartı oluştur.` 
+      }];
       images.forEach(img => {
+        const mimeType = img.startsWith('data:image/jpeg') 
+          ? 'image/jpeg' 
+          : (img.startsWith('data:image/webp') ? 'image/webp' : 'image/png');
         parts.push({
           inlineData: {
-            mimeType: "image/png",
-            data: img.split(',')[1]
+            mimeType,
+            data: img.includes(',') ? img.split(',')[1] : img
           }
         });
       });
       contents.push({ role: "user", parts });
     } else {
-      contents.push({ role: "user", parts: [{ text: contextPrompt + content }] });
+      contents.push({ role: "user", parts: [{ text: contextPrompt + `[BELGE / KONU METNİ]:\n` + content + `\n\nTALİMAT: Yukarıdaki belgeyi derinlemesine incele ve ${countText} zengin içerik kartı oluştur.` }] });
     }
 
     const generationConfig = {
@@ -4110,12 +4146,40 @@ export async function generateChapterPodcastScript(
     required: ["title", "description", "dialogue"]
   };
 
+  const isSummaryMode = questionsList.some(q => !q.options || q.options.length === 0 || q.options.every(o => !o.trim()));
+
   const questionsPrompt = questionsList.map((q, idx) => {
+    if (isSummaryMode) {
+      return `--- KONU NOTU ${idx + 1} ---\nBAŞLIK & İÇERİK: "${q.text}"\nSINAV İPUCU & HAFIZA KODU: "${q.explanation}"`;
+    }
     const optsStr = q.options ? q.options.map((opt, i) => String.fromCharCode(65 + i) + ") " + opt).join(", ") : "";
     return `--- SORU ${idx + 1} ---\nMETİN: "${q.text}"\nŞIKLAR: ${optsStr}\nAÇIKLAMA/ÇÖZÜM: "${q.explanation}"`;
   }).join("\n\n");
 
-  const instruction = `
+  const instruction = isSummaryMode ? `
+Sen Türkiye'nin en iyi eğitim podcasti yapımcısısın. Sana bir dersin/ünitenin (Adı: "${chapterName}") zengin KONU ANLATIMI VE NOKTA ATIŞI DERS NOTLARI veriliyor.
+Sana verilen konu notlarından öğrencilerin kulaklığını takıp baştan sona keyifle dinleyebileceği, son derece canlı, akıcı ve sınav kazandıran bir KONU ANLATIMI PODCASTİ tasarlayacaksın.
+
+KONU NOTLARI LİSTESİ:
+${questionsPrompt}
+
+PODCAST FORMATI KURALLAR:
+Konuşmacılar:
+1. Konuşmacı A (Adı: 'Deniz'): Meraklı, enerjik sunucu rolündedir. Her konunun girişini yapar, kilit kanun/kural metnini veya tanımını seslendirir ve "Mert Hocam, adaylarımızın sınavda en çok karıştırdığı nokta burası sanırım, neye dikkat etmeliler?" şeklinde pas atar.
+2. Konuşmacı B (Adı: 'Mert Hoca'): Bilge, tecrübeli ve cana yakın sınav hocası rolündedir. Deniz'in sunduğu kuralı ele alır; ÖSYM'nin veya sınav komisyonunun kurabileceği çeldirici tuzakları, sınavda çıkacak kritik maddeleri ve hafıza şifrelerini esprili, samimi ve akılda kalıcı bir dille açıklar.
+
+Akış Şeması (Konu maddelerini sırasıyla tartışın):
+- Giriş yapın: Deniz ve Mert Hoca öğrencileri selamlar, "${chapterName}" konusunun püf noktalarını ve sınavda çıkacak maddelerini masaya yatıracaklarını söyler.
+- Madde Madde İnceleme:
+  - Deniz 1. konunun kuralını veya maddesini okur ve hocaya püf noktasını sorar.
+  - Mert Hoca hemen ardından o maddenin püf noktasını, sınavda nasıl ters köşe yapıldığını ve hafıza kodunu açıklar.
+  - Deniz 2. konuya geçer... sırasıyla tüm maddeler tamamlanana kadar sürer.
+- Kapanış: Deniz ve Mert Hoca öğrencilere tam konsantrasyon ve başarı dileyerek programı kapatırlar.
+
+Kurallar:
+- SADECE geçerli bir JSON objesi döndür, başka hiçbir açıklayıcı metin ekleme.
+- Dil Türkçe (tr) olmalıdır. Podcast sanki gerçek bir radyo stüdyosunda iki samimi hocanın sohbeti gibi akıcı, enerjik ve eğlenceli olmalıdır.
+` : `
 Sen Türkiye'nin en iyi eğitim podcasti yapımcısısın. Sana bir bölümün/ünitenin (Adı: "${chapterName}") toplu sınav soruları veriliyor.
 Sana verilen sorulardan öğrencilerin ardı ardına dinleyip her soruyu öğrenebileceği, son derece eğlenceli, akıcı ve bilgilendirici bir BÖLÜM PODCASTİ tasarlayacaksın.
 

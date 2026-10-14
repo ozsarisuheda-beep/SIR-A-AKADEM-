@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import confetti from 'canvas-confetti';
 import { db, auth, handleFirestoreError, OperationType, updateUserProgress, updateStudyTime, getContentVersions, isQuotaExceeded, updateContentVersion, fetchExistingCourseQuestions } from '../firebase';
-import { collection, getDocs, getDocsFromCache, getDocsFromServer, query, orderBy, limit, where, doc, onSnapshot, deleteDoc } from 'firebase/firestore';
+import { collection, collectionGroup, getDocs, getDocsFromCache, getDocsFromServer, query, orderBy, limit, where, doc, updateDoc, onSnapshot, deleteDoc } from 'firebase/firestore';
 import { Course, Lesson, Question, Vocabulary, Test } from '../types';
-import { ChevronRight, Play, BookOpen, Book, HelpCircle, CheckCircle, XCircle, ArrowLeft, Brain, BrainCircuit, Languages, Sparkles, Gamepad2, ChevronLeft, RefreshCw, Clock, Maximize2, Palette, Trophy, AlertCircle, Info, Volume2, Headphones, Smartphone, ShieldCheck, Cpu, FileUp, Loader2, Trash2, Edit3, X, Layers, Bot, User, ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronRight, Play, BookOpen, Book, HelpCircle, CheckCircle, XCircle, ArrowLeft, Brain, BrainCircuit, Languages, Sparkles, Gamepad2, ChevronLeft, RefreshCw, Clock, Maximize2, Palette, Trophy, AlertCircle, Info, Volume2, Headphones, Smartphone, ShieldCheck, Cpu, FileUp, Loader2, Trash2, Edit3, X, Layers, Bot, User, ChevronDown, ChevronUp, Scan, ScanText, Presentation, Lock } from 'lucide-react';
 import { motion, AnimatePresence, Reorder } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
@@ -15,7 +15,7 @@ import { useTheme, THEMES } from '../context/ThemeContext';
 import { formatExamText as formatExamTextUtil } from '../lib/textUtils';
 import { getYoutubeTranscript, generateQuestionsFromContent, extractTextFromImages, extractQuestionsFromImage, generateMaterialsFromContent, generateQuestionsFromImages, translateAndDetectLanguage } from '../services/geminiService';
 import { EXAM_TYPES, QUESTION_STYLES, UPLOADER_MODELS, TRIAL_TYPES } from '../constants';
-import { addDoc, writeBatch, serverTimestamp, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { addDoc, writeBatch, serverTimestamp, getDoc, setDoc } from 'firebase/firestore';
 import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import { SelfImprovementWorkshop } from './SelfImprovementWorkshop';
@@ -290,6 +290,20 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [quickGenModelId, setQuickGenModelId] = useState(UPLOADER_MODELS[0].id);
   const [quickGenSubject, setQuickGenSubject] = useState(course.title);
   const [isQuickGenerating, setIsQuickGenerating] = useState(false);
+
+  // Dedicated AI Topic Summary (Konu Özeti) Modal States
+  const [showAiSummaryModal, setShowAiSummaryModal] = useState(false);
+  const [summaryPdfFile, setSummaryPdfFile] = useState<File | null>(null);
+  const [summaryPastedText, setSummaryPastedText] = useState("");
+  const [summaryExamType, setSummaryExamType] = useState("PAEM");
+  const [summaryCardCount, setSummaryCardCount] = useState(0);
+  const [summaryModelId, setSummaryModelId] = useState(UPLOADER_MODELS[0].id);
+  const [summaryUseOcr, setSummaryUseOcr] = useState(false);
+  const [summaryNanobanaStyle, setSummaryNanobanaStyle] = useState(true);
+  const [isSummaryProcessing, setIsSummaryProcessing] = useState(false);
+  const [summaryProgressText, setSummaryProgressText] = useState("");
+  const summaryFileInputRef = useRef<HTMLInputElement>(null);
+
   const [workshopCards, setWorkshopCards] = useState<{id: string, title: string, front: string, back: string, type: 'flashcard' | 'encrypted' | 'story'}[] | undefined>(undefined);
   const [workshopStartIndex, setWorkshopStartIndex] = useState(0);
   const [storyTargetLang, setStoryTargetLang] = useState('tr');
@@ -317,7 +331,7 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [translatingVocabs, setTranslatingVocabs] = useState<{[vocabId: string]: boolean}>({});
 
   const translateVocabExample = async (vocabId: string, englishText: string) => {
-    if (!englishText || vocabExampleTranslations[vocabId] || translatingVocabs[vocabId]) return;
+    if (!hasAiAccess || !englishText || vocabExampleTranslations[vocabId] || translatingVocabs[vocabId]) return;
     
     setTranslatingVocabs(prev => ({ ...prev, [vocabId]: true }));
     try {
@@ -375,6 +389,18 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   const [useVisionAI, setUseVisionAI] = useState(false);
   const [isTabletMode, setIsTabletMode] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const hasAiAccess = useMemo(() => {
+    if (isAdmin) return true;
+    if (currentLesson?.disableStudentAi) return false;
+    return userProfile?.hasAiAccess === true;
+  }, [isAdmin, userProfile?.hasAiAccess, currentLesson?.disableStudentAi]);
+  const [courseSummaries, setCourseSummaries] = useState<any[]>([]);
+  const [showOtherSummariesModal, setShowOtherSummariesModal] = useState(false);
+  const [isLoadingOtherSummary, setIsLoadingOtherSummary] = useState(false);
+  const [activeExternalSummary, setActiveExternalSummary] = useState<{
+    test: any;
+    questions: Question[];
+  } | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
   const [savedPodcasts, setSavedPodcasts] = useState<any[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1104,6 +1130,11 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
   };
 
   const handleGenerateAiQuestions = async (sourceText?: string, sourceImages?: string[], resumePayload?: any) => {
+    if (!hasAiAccess) {
+      alert("Ders içerisinde yapay zeka ile soru üretmek yönetici iznine tabidir. Yönetici izin vermediğinde yapay zeka kullanılamaz.");
+      return;
+    }
+
     if (!currentLesson.videoUrl && !sourceText && (!sourceImages || sourceImages.length === 0) && !resumePayload) return;
     setIsGeneratingAI(true);
     setAiStatus({ type: 'info', message: sourceImages ? 'Görseller analiz ediliyor...' : (sourceText ? 'Metin analiz ediliyor...' : 'Video içeriği analiz ediliyor...') });
@@ -1131,7 +1162,8 @@ export default function LessonView({ course, lesson, userProfile, onBack, onSele
         console.warn("fetchExistingCourseQuestions failed:", exErr);
       }
       const BATCH_SIZE = 5;
-      const totalSteps = resumePayload ? resumePayload.totalSteps : Math.ceil(aiConfig.count / BATCH_SIZE);
+      const isAutoCount = !aiConfig.count || aiConfig.count <= 0;
+      const totalSteps = resumePayload ? resumePayload.totalSteps : (isAutoCount ? 1 : Math.ceil(aiConfig.count / BATCH_SIZE));
       let slidesGeneratedThisTurn = resumePayload ? resumePayload.slidesGeneratedThisTurn : false;
       let freshSlides: any[] = resumePayload ? resumePayload.freshSlides : [];
       const startStep = resumePayload ? resumePayload.currentStep : 0;
@@ -1307,12 +1339,12 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
           const charsPerBatch = Math.floor(content.length / totalSteps);
           
           for (let i = startStep; i < totalSteps; i++) {
-            const countToGenerate = Math.min(BATCH_SIZE, aiConfig.count - itemsGenerated);
-            if (countToGenerate <= 0) break;
+            const countToGenerate = isAutoCount ? 0 : Math.min(BATCH_SIZE, aiConfig.count - itemsGenerated);
+            if (!isAutoCount && countToGenerate <= 0) break;
 
             const batchNum = i + 1;
-            setAiProgress({ current: allGeneratedItems.length, total: aiConfig.genTypes.length * aiConfig.count });
-            setAiStatus({ type: 'info', message: `${type.toUpperCase()} Üretiliyor: Paket ${batchNum}/${totalSteps} işleniyor...` });
+            setAiProgress({ current: allGeneratedItems.length, total: isAutoCount ? (allGeneratedItems.length || 1) : (aiConfig.genTypes.length * aiConfig.count) });
+            setAiStatus({ type: 'info', message: isAutoCount ? `${type.toUpperCase()} Üretiliyor: İçerik analiz ediliyor ve yetecek kadar üretiliyor...` : `${type.toUpperCase()} Üretiliyor: Paket ${batchNum}/${totalSteps} işleniyor...` });
             
             const startChar = i * charsPerBatch;
             const endChar = (i === totalSteps - 1) ? content.length : (i + 1) * charsPerBatch + 1000;
@@ -1361,6 +1393,7 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                 });
                 allGeneratedItems = [...allGeneratedItems, ...formattedBatch];
                 itemsGenerated += batch.length;
+                if (isAutoCount) break;
               }
 
               if (i < totalSteps - 1) {
@@ -1419,6 +1452,12 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!hasAiAccess) {
+      alert("Dosyadan yapay zeka ile içerik üretmek yönetici iznine tabidir. Yönetici izin vermediğinde ders içerisinde yapay zeka kullanılamaz.");
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
 
@@ -1500,6 +1539,202 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
     } finally {
       setIsExtracting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleCreateAiSummary = async () => {
+    if (!hasAiAccess) {
+      alert("Yapay zeka ile konu özeti oluşturmak yönetici iznine tabidir. Yönetici izin vermediğinde bu özellik kullanılamaz.");
+      return;
+    }
+
+    if (!summaryPdfFile && !summaryPastedText.trim()) {
+      alert("Lütfen bir PDF/belge dosyası seçin veya konu anlatım metnini yapıştırın.");
+      return;
+    }
+
+    setIsSummaryProcessing(true);
+    setSummaryProgressText("Kaynak içerik hazırlanıyor...");
+
+    try {
+      let rawText = "";
+      let pdfImages: string[] = [];
+
+      if (summaryPdfFile) {
+        const fileType = summaryPdfFile.name.split('.').pop()?.toLowerCase();
+        
+        if (fileType === 'pdf') {
+          const arrayBuffer = await summaryPdfFile.arrayBuffer();
+          const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+          const pdf = await loadingTask.promise;
+          let fullText = '';
+          
+          const shouldRunOcrDirectly = summaryUseOcr;
+          
+          if (!shouldRunOcrDirectly) {
+            setSummaryProgressText("PDF sayfaları taranıyor ve metin çözümleniyor...");
+            for (let i = 1; i <= pdf.numPages; i++) {
+              const page = await pdf.getPage(i);
+              const textContent = await page.getTextContent();
+              fullText += textContent.items.map((item: any) => item.str).join(' ') + '\n';
+            }
+          }
+
+          // Eğer OCR açık ise VEYA taranmış/resimli PDF nedeniyle metin bulunamadıysa (< 50 karakter)
+          if (shouldRunOcrDirectly || fullText.trim().length < 50) {
+            setSummaryProgressText(fullText.trim().length < 50 && !shouldRunOcrDirectly
+              ? "PDF taranmış belge/görsel olarak tespit edildi. Akıllı AI OCR vizyon taraması başlatılıyor..."
+              : "Yüksek çözünürlüklü Yapay Zeka OCR ile sayfalar taranıyor...");
+            
+            const maxPages = Math.min(pdf.numPages, 30);
+            for (let i = 1; i <= maxPages; i++) {
+              setSummaryProgressText(`Sayfa ${i}/${maxPages} OCR için yüksek çözünürlükte taranıyor...`);
+              const page = await pdf.getPage(i);
+              const viewport = page.getViewport({ scale: isTabletMode ? 1.8 : 2.0 });
+              const canvas = document.createElement('canvas');
+              const context = canvas.getContext('2d');
+              canvas.height = viewport.height;
+              canvas.width = viewport.width;
+              await page.render({ canvasContext: context!, viewport: viewport }).promise;
+              const base64Image = canvas.toDataURL('image/jpeg', 0.85);
+              pdfImages.push(base64Image);
+            }
+          }
+          rawText = fullText;
+        } else if (fileType === 'docx') {
+          const arrayBuffer = await summaryPdfFile.arrayBuffer();
+          const result = await mammoth.extractRawText({ arrayBuffer });
+          rawText = result.value;
+        } else {
+          rawText = await summaryPdfFile.text();
+        }
+      } else {
+        rawText = summaryPastedText.trim();
+      }
+
+      if (pdfImages.length === 0 && (!rawText || rawText.trim().length < 20)) {
+        throw new Error("Yüklenen içerikten yeterli konu metni veya sayfa görüntüsü çıkarılamadı. Lütfen geçerli bir metin veya PDF sağlayın.");
+      }
+
+      setSummaryProgressText(summaryCardCount === 0
+        ? (pdfImages.length > 0 
+            ? `OCR ile taranan ${pdfImages.length} sayfa Yapay Zeka analizine gönderiliyor, yetecek kadar nokta atışı kart hazırlanıyor...` 
+            : "Yüklenen belgenin tüm sayfaları analiz ediliyor, yetecek kadar nokta atışı kart hazırlanıyor...")
+        : `Gemini ${summaryModelId.includes('pro') ? '3.1 Pro' : '3 Flash'} sınav analizini yapıyor ve ${summaryCardCount} adet özet kartı hazırlıyor...`);
+
+      const batch = await generateMaterialsFromContent(
+        rawText,
+        summaryCardCount,
+        'summary',
+        summaryModelId,
+        {
+          courseTitle: course.title,
+          lessonTitle: currentLesson.title,
+          examType: summaryExamType,
+          isNanobanaStyle: summaryNanobanaStyle
+        },
+        pdfImages.length > 0 ? pdfImages : undefined
+      );
+
+      if (!batch || batch.length === 0) {
+        throw new Error("Yapay zeka özet kartı üretemedi. Lütfen tekrar deneyin.");
+      }
+
+      setSummaryProgressText(`${batch.length} adet zengin konu notu Firestore'a kaydediliyor...`);
+
+      const batchWriter = writeBatch(db);
+      const testsColl = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'tests');
+      const testDoc = doc(testsColl);
+      const summaryDocId = testDoc.id;
+
+      const suggestedTitle = `${summaryExamType} Konu Özeti & Sınav Notları (${new Date().toLocaleDateString('tr-TR')})`;
+
+      const testData: any = {
+        title: suggestedTitle,
+        order: tests.length,
+        createdAt: serverTimestamp(),
+        createdBy: userProfile?.uid || 'system',
+        isAI: true,
+        isSummary: true,
+        isPublic: true,
+        isPersonal: false,
+        courseId: course.id,
+        lessonId: currentLesson.id,
+        lessonTitle: currentLesson.title
+      };
+      batchWriter.set(testDoc, testData);
+
+      // Ayrıca kurs genelinde tüm derslerden ve kullanıcılardan anında erişim için topic_summaries kataloğuna kaydet
+      const courseSummaryDoc = doc(collection(db, 'courses', course.id, 'topic_summaries'), summaryDocId);
+      batchWriter.set(courseSummaryDoc, {
+        id: summaryDocId,
+        testId: summaryDocId,
+        title: suggestedTitle,
+        courseId: course.id,
+        lessonId: currentLesson.id,
+        lessonTitle: currentLesson.title,
+        questionCount: batch.length,
+        createdAt: serverTimestamp(),
+        createdBy: userProfile?.uid || 'system',
+        isSummary: true,
+        isPublic: true,
+        isPersonal: false
+      });
+
+      const targetColl = collection(db, 'courses', activeCourseId, 'lessons', activeLessonId, 'questions');
+      const newQuestionsList: Question[] = [];
+
+      batch.forEach((q: any, idx: number) => {
+        const newDocRef = doc(targetColl);
+        const qData: any = {
+          text: q.title ? `### ${q.title}\n\n${q.content}` : q.content,
+          explanation: q.tip || "",
+          options: [],
+          correctAnswer: -1,
+          isSummary: true,
+          isPublic: true,
+          isPersonal: false,
+          testId: summaryDocId,
+          courseId: course.id,
+          lessonId: currentLesson.id,
+          order: questions.length + idx,
+          createdAt: serverTimestamp(),
+          createdBy: userProfile?.uid || 'system',
+          isAI: true
+        };
+        batchWriter.set(newDocRef, qData);
+        newQuestionsList.push({ ...qData, id: newDocRef.id });
+      });
+
+      await batchWriter.commit();
+      await updateContentVersion(`courses/${course.id}/lessons/${currentLesson.id}`);
+      fetchCourseSummaries();
+
+      // Update local state
+      const createdTest: Test = { ...testData, id: summaryDocId, courseId: course.id, lessonId: currentLesson.id };
+      setTests(prev => [...prev, createdTest]);
+      setQuestions(prev => [...prev, ...newQuestionsList]);
+
+      setShowAiSummaryModal(false);
+      setSummaryPdfFile(null);
+      setSummaryPastedText("");
+      setCelebration({
+        text: summaryCardCount === 0 
+          ? `PDF başarıyla çözümlendi! İçeriğe tam yetecek ${batch.length} adet nokta atışı konu özeti kartı oluşturuldu.`
+          : `Konu Özeti ve Sınav Notları (${batch.length} Kart) Başarıyla Oluşturuldu!`,
+        visible: true
+      });
+      setTimeout(() => setCelebration({ text: '', visible: false }), 2500);
+
+      // Automatically launch test player in summary mode
+      setSelectedTestId(summaryDocId);
+      setIsPlayingTest(true);
+    } catch (err: any) {
+      console.error("Summary creation error:", err);
+      alert("Konu özeti oluşturulurken hata: " + err.message);
+    } finally {
+      setIsSummaryProcessing(false);
+      setSummaryProgressText("");
     }
   };
 
@@ -3280,6 +3515,146 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
     fetchContent();
   }, [lesson.id, activeLessonId, activeCourseId]);
 
+  // Kursun Tüm Konu Özetlerini Yükleme (Diğer Derslerin Özetlerini de Görebilme)
+  const fetchCourseSummaries = useCallback(async () => {
+    if (!course?.id) return;
+    try {
+      const summariesMap = new Map<string, any>();
+
+      // 1. Kurs altındaki topic_summaries kataloğunu kontrol et
+      try {
+        const catSnap = await getDocs(collection(db, 'courses', course.id, 'topic_summaries'));
+        catSnap.docs.forEach(docSnap => {
+          const data = docSnap.data();
+          summariesMap.set(docSnap.id, { id: docSnap.id, testId: docSnap.id, courseId: course.id, ...data });
+        });
+      } catch (e) {
+        console.warn("topic_summaries fetch warning", e);
+      }
+
+      // 2. Kursun tüm derslerini tara ve isSummary olan testleri topla
+      try {
+        const lessonsSnap = await getDocs(collection(db, 'courses', course.id, 'lessons'));
+        const allLessonDocs = lessonsSnap.docs.map(d => ({ id: d.id, ...d.data() } as Lesson));
+
+        await Promise.all(allLessonDocs.map(async (les) => {
+          try {
+            const testsSnap = await getDocs(query(
+              collection(db, 'courses', course.id, 'lessons', les.id, 'tests'),
+              where('isSummary', '==', true)
+            ));
+            testsSnap.docs.forEach(tDoc => {
+              const tData = tDoc.data();
+              if (!summariesMap.has(tDoc.id)) {
+                summariesMap.set(tDoc.id, {
+                  id: tDoc.id,
+                  testId: tDoc.id,
+                  title: tData.title || `${les.title} Konu Özeti`,
+                  courseId: course.id,
+                  lessonId: les.id,
+                  lessonTitle: les.title,
+                  isSummary: true,
+                  isPublic: true,
+                  createdAt: tData.createdAt
+                });
+              }
+            });
+          } catch (err) {}
+        }));
+      } catch (le) {
+        console.warn("Lessons fetch for summaries warning", le);
+      }
+
+      // 3. Global collectionGroup('topic_summaries') ile diğer kursların da özetlerini kapsa
+      try {
+        const globalSummarySnap = await getDocs(collectionGroup(db, 'topic_summaries'));
+        globalSummarySnap.docs.forEach(docSnap => {
+          const data = docSnap.data();
+          if (!summariesMap.has(docSnap.id)) {
+            summariesMap.set(docSnap.id, { id: docSnap.id, testId: docSnap.id, ...data });
+          }
+        });
+      } catch (ge) {
+        // gracefully ignore if collection group query requires composite index
+      }
+
+      const list = Array.from(summariesMap.values());
+      setCourseSummaries(list);
+    } catch (err) {
+      console.error("Error loading course summaries:", err);
+    }
+  }, [course?.id]);
+
+  useEffect(() => {
+    fetchCourseSummaries();
+  }, [fetchCourseSummaries]);
+
+  const handleOpenSummary = async (summaryItem: any) => {
+    // Eğer şu anki derse aitse doğrudan oynat
+    if (summaryItem.lessonId === currentLesson.id || summaryItem.lessonId === activeLessonId) {
+      setActiveExternalSummary(null);
+      setSelectedTestId(summaryItem.testId || summaryItem.id);
+      setIsPlayingTest(true);
+      setShowOtherSummariesModal(false);
+      return;
+    }
+
+    // Diğer derse aitse o dersin sorularını çekip harici özet olarak oynatıcıyı aç
+    setIsLoadingOtherSummary(true);
+    setAiStatus({ type: 'info', message: `"${summaryItem.lessonTitle || 'Ders'}" konu özeti yükleniyor...` });
+    try {
+      const targetCourseId = summaryItem.courseId || course.id;
+      const targetLessonId = summaryItem.lessonId;
+      const targetTestId = summaryItem.testId || summaryItem.id;
+
+      let otherQuestions: Question[] = [];
+      try {
+        const qSnap = await getDocs(query(
+          collection(db, 'courses', targetCourseId, 'lessons', targetLessonId, 'questions'),
+          where('testId', '==', targetTestId)
+        ));
+        otherQuestions = qSnap.docs.map(d => ({ id: d.id, ...d.data() } as Question));
+      } catch (e) {
+        console.warn("Target lesson questions query failed", e);
+      }
+
+      if (otherQuestions.length === 0) {
+        const allQSnap = await getDocs(query(
+          collection(db, 'courses', targetCourseId, 'lessons', targetLessonId, 'questions'),
+          where('isSummary', '==', true)
+        ));
+        otherQuestions = allQSnap.docs.map(d => ({ id: d.id, ...d.data() } as Question));
+      }
+
+      if (otherQuestions.length === 0) {
+        alert("Bu derse ait konu özeti kartları henüz bulunamadı.");
+        return;
+      }
+
+      otherQuestions.sort((a, b) => (a.order || 0) - (b.order || 0));
+
+      setActiveExternalSummary({
+        test: {
+          id: targetTestId,
+          title: summaryItem.title || `${summaryItem.lessonTitle || 'Ders'} Konu Özeti`,
+          lessonTitle: summaryItem.lessonTitle || 'Konu Özeti',
+          courseTitle: course.title,
+          isSummary: true
+        },
+        questions: otherQuestions
+      });
+      setSelectedTestId(targetTestId);
+      setIsPlayingTest(true);
+      setShowOtherSummariesModal(false);
+    } catch (err: any) {
+      console.error("Failed to load other lesson summary:", err);
+      alert("Konu özeti yüklenirken hata oluştu: " + (err.message || String(err)));
+    } finally {
+      setIsLoadingOtherSummary(false);
+      setAiStatus(null);
+    }
+  };
+
   // Gelişmiş Oyun Durumları (HTML projesinden alınanlar)
   // Helper to clean text and format Roman numerals using utility
   const formatExamText = (text: string) => formatExamTextUtil(text);
@@ -3624,18 +3999,25 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
   }
 
   if (isPlayingTest) {
-    const activeTest = tests.find(t => t.id === selectedTestId);
+    const isExternal = !!activeExternalSummary;
+    const activeTest = isExternal ? activeExternalSummary.test : tests.find(t => t.id === selectedTestId);
+    const questionsToPlay = isExternal ? activeExternalSummary.questions : testQuestions;
     return (
       <TestPlayer 
-        questions={testQuestions} 
-        onClose={() => { setIsPlayingTest(false); setSelectedTestId(null); }} 
+        questions={questionsToPlay} 
+        onClose={() => { 
+          setIsPlayingTest(false); 
+          setSelectedTestId(null); 
+          setActiveExternalSummary(null);
+        }} 
         courseTitle={course.title}
-        lessonTitle={currentLesson.title}
+        lessonTitle={activeTest?.lessonTitle || currentLesson.title}
         testTitle={selectedTestId === 'all' ? 'Tüm Sorular' : (selectedTestId === 'orphaned' ? 'Genel Test' : activeTest?.title)}
-        courseId={course.id}
-        lessonId={currentLesson.id}
+        courseId={activeTest?.courseId || course.id}
+        lessonId={activeTest?.lessonId || currentLesson.id}
         testId={selectedTestId || undefined}
         userProfile={userProfile}
+        hasAiAccess={hasAiAccess}
         isBranchExam={!!activeTest?.isBranchExam}
         onQuestionAdded={(newQ: Question) => {
           setQuestions(prev => {
@@ -3700,14 +4082,54 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
             </span>
           )}
           {userProfile?.role === 'admin' && (
-            <button 
-              onClick={() => fetchContent(true)}
-              disabled={loading}
-              className="flex items-center bg-white border border-neutral-100 text-neutral-600 px-4 py-3 rounded-2xl hover:bg-neutral-50 transition-all font-black text-[10px] uppercase tracking-widest shadow-sm active:scale-95 group disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 mr-2 ${loading ? 'animate-spin' : ''}`} />
-              {loading ? 'Güncelleniyor...' : 'Verileri Yenile'}
-            </button>
+            <>
+              <button 
+                onClick={async () => {
+                  try {
+                    const newLock = !(currentLesson as any).disableStudentAi;
+                    await updateDoc(doc(db, 'courses', course.id, 'lessons', currentLesson.id), {
+                      disableStudentAi: newLock
+                    });
+                    setCurrentLesson((prev: any) => ({ ...prev, disableStudentAi: newLock }));
+                    alert(`Bu derste öğrenci yapay zeka kullanımı ${newLock ? 'KİLİTLENDİ (Kapalı)' : 'İZİN VERİLDİ (Açık)'}.`);
+                  } catch (err: any) {
+                    alert("Ayar güncellenirken hata: " + err.message);
+                  }
+                }}
+                className={`flex items-center px-3.5 py-2.5 rounded-2xl transition-all font-black text-[10px] uppercase tracking-wider shadow-sm active:scale-95 border cursor-pointer ${
+                  (currentLesson as any).disableStudentAi
+                    ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                }`}
+                title="Öğrencilerin bu ders içerisinde yapay zeka (Sırça AI, soru üretimi, podcast vb.) kullanmasını aç/kapat"
+              >
+                {(currentLesson as any).disableStudentAi ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5 mr-1.5 text-rose-600" />
+                    <span>Öğrenci AI: Kilitli</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5 mr-1.5 text-emerald-600" />
+                    <span>Öğrenci AI: Açık</span>
+                  </>
+                )}
+              </button>
+              <button 
+                onClick={() => fetchContent(true)}
+                disabled={loading}
+                className="flex items-center bg-white border border-neutral-100 text-neutral-600 px-4 py-2.5 rounded-2xl hover:bg-neutral-50 transition-all font-black text-[10px] uppercase tracking-widest shadow-sm active:scale-95 group disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 mr-2 ${loading ? 'animate-spin' : ''}`} />
+                {loading ? 'Güncelleniyor...' : 'Verileri Yenile'}
+              </button>
+            </>
+          )}
+          {!isAdmin && (currentLesson as any)?.disableStudentAi && (
+            <div className="flex items-center px-3 py-2 bg-neutral-100 border border-neutral-200 text-neutral-500 rounded-2xl text-[10px] font-bold uppercase tracking-wider" title="Bu derste yapay zeka yönetici tarafından kilitlenmiştir">
+              <Lock className="w-3.5 h-3.5 mr-1.5 text-neutral-400" />
+              <span>Yapay Zeka Kilitli</span>
+            </div>
           )}
         </div>
       </div>
@@ -3723,8 +4145,151 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
               <BookOpen className="w-3 h-3" />
               <span>Konu Anlatımı</span>
             </div>
-            <h1 className="text-4xl md:text-6xl font-black tracking-tighter mb-10 leading-none text-neutral-900 uppercase">{currentLesson.title}</h1>
+            <h1 className="text-4xl md:text-6xl font-black tracking-tighter mb-8 leading-none text-neutral-900 uppercase">{currentLesson.title}</h1>
             
+            {/* Konu Özeti & Sırça Notlar Hero Card */}
+            {(() => {
+              const summaryTest = systemTests.find(t => (t as any).isSummary);
+              const summaryQuestionsCount = summaryTest ? questions.filter(q => q.testId === summaryTest.id).length : 0;
+              const otherSummaries = courseSummaries.filter(s => s.lessonId !== currentLesson.id && s.lessonId !== activeLessonId);
+
+              if (summaryTest) {
+                return (
+                  <div className="mb-10 bg-gradient-to-r from-emerald-950 via-teal-950 to-indigo-950 p-6 md:p-8 rounded-[2.5rem] border-2 border-emerald-500/40 text-white shadow-2xl relative overflow-hidden group">
+                    <div className="absolute top-0 right-0 p-4 opacity-10 scale-150 rotate-12 pointer-events-none text-emerald-400 group-hover:scale-175 transition-transform duration-700">
+                      <BookOpen className="w-28 h-28" />
+                    </div>
+                    <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+                      <div className="space-y-2 max-w-xl">
+                        <div className="inline-flex items-center space-x-2 bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 px-3.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest shadow-sm">
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-300 animate-pulse" />
+                          <span>Sırça Notlar & Konu Özeti Hazır</span>
+                        </div>
+                        <h3 className="text-2xl md:text-3xl font-black tracking-tight text-white">{summaryTest.title || 'Nokta Atışı Konu Özeti & Sınav Notları'}</h3>
+                        <p className="text-xs md:text-sm text-emerald-100/80 leading-relaxed font-medium">
+                          🎯 {summaryQuestionsCount > 0 ? `${summaryQuestionsCount} Adet Nokta Atışı Bilgi Kartı` : 'Sınavda Çıkacak Maddeler'}, kritik tuzaklar, hafıza kodları ve <span className="text-amber-300 font-bold">Deniz & Mert Hoca Podcasti</span> bu ünite için hazırlandı.
+                        </p>
+                      </div>
+                      <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto shrink-0">
+                        <button
+                          onClick={() => {
+                            setSelectedTestId(summaryTest.id);
+                            setIsPlayingTest(true);
+                          }}
+                          className="w-full sm:w-auto px-6 py-4 bg-gradient-to-r from-emerald-400 via-teal-400 to-indigo-300 text-neutral-950 hover:brightness-110 rounded-2xl font-black text-xs uppercase tracking-wider shadow-xl flex items-center justify-center space-x-2.5 transition-all active:scale-95 cursor-pointer"
+                        >
+                          <BookOpen className="w-4 h-4 text-neutral-950" />
+                          <span>Konu Özetini Oku & Dinle</span>
+                        </button>
+                        {otherSummaries.length > 0 && (
+                          <button
+                            onClick={() => setShowOtherSummariesModal(true)}
+                            className="w-full sm:w-auto px-4 py-4 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/30 rounded-2xl font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center space-x-1.5 cursor-pointer shadow-sm active:scale-95"
+                            title="Kursun diğer derslerine ait konu özetlerini gör"
+                          >
+                            <Layers className="w-4 h-4 text-emerald-300" />
+                            <span>Diğer Dersler ({otherSummaries.length})</span>
+                          </button>
+                        )}
+                        {hasAiAccess && (
+                          <button
+                            onClick={() => {
+                              setShowAiSummaryModal(true);
+                            }}
+                            className="w-full sm:w-auto px-4 py-4 bg-white/10 hover:bg-white/20 text-white rounded-2xl font-bold text-xs uppercase tracking-wider border border-white/15 transition-all flex items-center justify-center space-x-1.5 cursor-pointer"
+                            title="Yeni PDF veya Metin ile Konu Özeti Ekle/Yenile"
+                          >
+                            <FileUp className="w-4 h-4" />
+                            <span className="text-[10px]">PDF Ekle</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              } else {
+                // Bu derste henüz özet yok; diğer derslerin özetlerini göster
+                const availableSummaries = courseSummaries;
+                return (
+                  <div className="mb-10 bg-gradient-to-r from-indigo-950 via-purple-950 to-neutral-900 p-6 md:p-8 rounded-[2.5rem] border-2 border-indigo-700/50 text-white shadow-xl relative overflow-hidden">
+                    <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+                      <div className="space-y-2 max-w-xl">
+                        <div className="inline-flex items-center space-x-1.5 bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest">
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-300 animate-pulse" />
+                          <span>Konu Özeti Modülü</span>
+                        </div>
+                        <h3 className="text-xl md:text-2xl font-black tracking-tight">
+                          {availableSummaries.length > 0
+                            ? `Kursun Diğer Derslerinde ${availableSummaries.length} Konu Özeti Hazır`
+                            : "Bu ders için henüz Konu Özeti eklenmedi"}
+                        </h3>
+                        <p className="text-xs text-indigo-200/80 leading-relaxed font-medium">
+                          {availableSummaries.length > 0
+                            ? "Bu derse ait özet hazırlanırken, yöneticinin diğer derslerde oluşturduğu konu özetlerini hemen inceleyebilir, slayt ve podcast olarak dinleyebilirsiniz:"
+                            : "Yönetici elindeki PDF veya ders notunu yüklediğinde; renkli başlıklar, sınavda çıkacak maddeler ve sesli podcast bu derste hazır olacaktır."}
+                        </p>
+                      </div>
+                      <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto shrink-0">
+                        {availableSummaries.length > 0 && (
+                          <button
+                            onClick={() => setShowOtherSummariesModal(true)}
+                            className="w-full sm:w-auto px-6 py-4 bg-gradient-to-r from-emerald-500 to-teal-600 text-white hover:brightness-110 rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center space-x-2 transition-all active:scale-95 shrink-0 cursor-pointer"
+                          >
+                            <BookOpen className="w-4 h-4" />
+                            <span>Tüm Konu Özetlerini Gör ({availableSummaries.length})</span>
+                          </button>
+                        )}
+                        {hasAiAccess && (
+                          <button
+                            onClick={() => {
+                              setShowAiSummaryModal(true);
+                            }}
+                            className="w-full sm:w-auto px-6 py-4 bg-gradient-to-r from-indigo-500 to-purple-600 text-white hover:brightness-110 rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center space-x-2 transition-all active:scale-95 shrink-0 cursor-pointer"
+                          >
+                            <FileUp className="w-4 h-4" />
+                            <span>PDF Yükle & Konu Özeti Çıkar</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {availableSummaries.length > 0 && (
+                      <div className="relative z-10 mt-6 pt-5 border-t border-indigo-700/40">
+                        <div className="text-[11px] font-bold text-indigo-300 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Hemen İnceleyebileceğiniz Konu Özetleri:</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {availableSummaries.slice(0, 4).map((s) => (
+                            <button
+                              key={s.id || s.testId}
+                              onClick={() => handleOpenSummary(s)}
+                              disabled={isLoadingOtherSummary}
+                              className="px-3.5 py-2.5 rounded-xl bg-indigo-900/60 hover:bg-indigo-800 text-indigo-100 border border-indigo-500/30 text-xs font-bold flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-sm hover:border-emerald-400/50"
+                            >
+                              <BookOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span className="truncate max-w-[200px]">{s.lessonTitle || s.title}</span>
+                              <span className="text-[9px] bg-indigo-950 px-1.5 py-0.5 rounded text-indigo-300">
+                                {s.questionCount ? `${s.questionCount} Kart` : 'Özet'}
+                              </span>
+                            </button>
+                          ))}
+                          {availableSummaries.length > 4 && (
+                            <button
+                              onClick={() => setShowOtherSummariesModal(true)}
+                              className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-all cursor-pointer border border-white/10"
+                            >
+                              +{availableSummaries.length - 4} diğer özet
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+            })()}
+
             {currentLesson.imageUrl && (
               <div className="mb-12 rounded-[2.5rem] overflow-hidden shadow-2xl border-4 border-neutral-900">
                 <img 
@@ -4015,6 +4580,7 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                           onChange={(e) => setAiConfig({...aiConfig, count: parseInt(e.target.value)})}
                           className="w-full bg-white border border-indigo-100 p-3 rounded-xl font-bold text-sm focus:ring-2 ring-indigo-500 outline-none shadow-sm"
                         >
+                          <option value={0}>🤖 Otomatik (İçeriğe Göre Yetecek Kadar)</option>
                           {[1, 2, 3, 4, 5, 10, 15, 20, 30, 50, 100, 150].map(v => <option key={v} value={v}>{v} Adet</option>)}
                         </select>
                       </div>
@@ -4345,6 +4911,7 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
 
                 {systemTests.map((test) => {
                   const isSlideshow = (test as any).isSlideshow;
+                  const isSummaryTest = (test as any).isSummary;
                   return (
                     <div key={test.id} className="relative group">
                       <div 
@@ -4369,11 +4936,21 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                             }
                           }
                         }}
-                        className={`w-full cursor-pointer flex items-center justify-between bg-white/5 ${isSlideshow ? 'hover:bg-indigo-600 hover:border-indigo-500' : (test.isBranchExam ? 'hover:bg-purple-600 hover:border-purple-500' : 'hover:bg-blue-600 hover:border-blue-500')} text-white p-5 rounded-2xl font-black text-sm uppercase tracking-widest transition-all group border border-white/10 active:scale-95`}
+                        className={`w-full cursor-pointer flex items-center justify-between ${
+                          isSummaryTest 
+                            ? 'bg-gradient-to-r from-emerald-950/60 via-teal-950/40 to-neutral-900 border-emerald-500/40 hover:border-emerald-400 hover:from-emerald-900/80 hover:to-teal-900/80' 
+                            : isSlideshow 
+                            ? 'bg-white/5 hover:bg-indigo-600 hover:border-indigo-500 border-white/10' 
+                            : test.isBranchExam 
+                            ? 'bg-white/5 hover:bg-purple-600 hover:border-purple-500 border-white/10' 
+                            : 'bg-white/5 hover:bg-blue-600 hover:border-blue-500 border-white/10'
+                        } text-white p-5 rounded-2xl font-black text-sm uppercase tracking-widest transition-all group border active:scale-95`}
                       >
                         <div className="flex items-center space-x-4">
-                          <div className="p-2 bg-white/5 rounded-xl group-hover:bg-white/20 transition-all">
-                            {isSlideshow ? (
+                          <div className={`p-2 rounded-xl transition-all ${isSummaryTest ? 'bg-emerald-500/20 text-emerald-300 group-hover:bg-emerald-400 group-hover:text-neutral-950' : 'bg-white/5 group-hover:bg-white/20'}`}>
+                            {isSummaryTest ? (
+                              <BookOpen className="w-4 h-4 group-hover:scale-110 transition-transform" />
+                            ) : isSlideshow ? (
                               <Layers className="w-4 h-4 text-indigo-400 group-hover:text-white group-hover:scale-110 transition-transform" />
                             ) : (
                               <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
@@ -4396,8 +4973,8 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                             ) : (
                               <>
                                 <span className="block text-xs uppercase">{test.title}</span>
-                                <span className="text-[8px] opacity-40 font-bold uppercase tracking-widest">
-                                  {isSlideshow ? 'SLAYT SUNUMU & INTERAKTIF NOT' : (test.isBranchExam ? '🔥 KİŞİSEL BRANŞ DENEMESİ (YANLIŞLAR)' : 'Etkileşimli Sınav')}
+                                <span className={`text-[8px] font-bold uppercase tracking-widest ${isSummaryTest ? 'text-emerald-400' : 'opacity-40'}`}>
+                                  {isSummaryTest ? '📖 NOKTA ATIŞI KONU ÖZETİ & DERS NOTU (PODCASTLİ)' : isSlideshow ? 'SLAYT SUNUMU & INTERAKTIF NOT' : (test.isBranchExam ? '🔥 KİŞİSEL BRANŞ DENEMESİ (YANLIŞLAR)' : 'Etkileşimli Sınav')}
                                 </span>
                               </>
                             )}
@@ -4405,8 +4982,10 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                         </div>
                         <div className="flex items-center space-x-4">
                           <div className="text-right">
-                            <span className="text-[10px] opacity-50 font-black uppercase">
-                              {isSlideshow 
+                            <span className={`text-[10px] font-black uppercase ${isSummaryTest ? 'text-emerald-300' : 'opacity-50'}`}>
+                              {isSummaryTest 
+                                ? `${(questions.filter(q => q.testId === test.id).length || 0)} KONU NOTU` 
+                                : isSlideshow 
                                 ? `${(test as any).slides?.length || 0} SLAYT / GÖRSEL` 
                                 : (test.isBranchExam ? `${test.questions?.length || 0} Soru` : `${(questions.filter(q => q.testId === test.id).length || (tests.length === 1 && questions.length > 0 ? questions.length : 0))} Soru`)
                               }
@@ -4646,31 +5225,87 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0 w-full lg:w-auto">
                   <button 
                     onClick={() => {
+                      if (!hasAiAccess) {
+                        alert("Bu ders içerisinde Yapay Zeka kullanımı yönetici tarafından kilitlenmiştir veya erişim izniniz bulunmamaktadır. Lütfen yönetici ile iletişime geçiniz.");
+                        return;
+                      }
                       setWorkshopDefaultTab('chat');
                       setShowSelfImprovementWorkshop(true);
                     }}
-                    className="w-full lg:w-auto px-6 py-4 lg:py-3 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 border border-violet-500/30 cursor-pointer"
+                    className={`w-full lg:w-auto px-6 py-4 lg:py-3 rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 border cursor-pointer ${
+                      hasAiAccess 
+                        ? 'bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white border-violet-500/30' 
+                        : 'bg-neutral-800 text-neutral-400 border-neutral-700 hover:bg-neutral-750'
+                    }`}
+                    title={hasAiAccess ? "Sırça AI & Soru Üret" : "Yapay Zeka Kilitli (Yönetici İzni Gerekli)"}
                   >
-                    <Sparkles className="w-4 h-4 animate-pulse shrink-0 text-amber-300" />
-                    💬 Sırça AI & Soru Üret
+                    {hasAiAccess ? (
+                      <>
+                        <Sparkles className="w-4 h-4 animate-pulse shrink-0 text-amber-300" />
+                        <span>💬 Sırça AI & Soru Üret</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-4 h-4 shrink-0 text-neutral-400" />
+                        <span>Sırça AI (Kilitli)</span>
+                      </>
+                    )}
                   </button>
 
                   <button 
                     onClick={() => {
+                      if (!hasAiAccess) {
+                        alert("Yapay zeka podcast üretimi için yönetici izni gereklidir.");
+                        return;
+                      }
                       setWorkshopDefaultTab('podcast');
                       setShowSelfImprovementWorkshop(true);
                     }}
-                    className="w-full lg:w-auto px-6 py-4 lg:py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 border border-indigo-500/30 cursor-pointer"
+                    className={`w-full lg:w-auto px-6 py-4 lg:py-3 rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 border cursor-pointer ${
+                      hasAiAccess 
+                        ? 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-500/30' 
+                        : 'bg-neutral-800 text-neutral-400 border-neutral-700 hover:bg-neutral-750'
+                    }`}
+                    title={hasAiAccess ? "AI Podcast & Sesli Not Atölyesi" : "Yapay Zeka Kilitli (Yönetici İzni Gerekli)"}
                   >
-                    <Headphones className="w-4 h-4 animate-pulse shrink-0" />
-                    🎙️ AI Podcast & Sesli Not Atölyesi
+                    {hasAiAccess ? (
+                      <>
+                        <Headphones className="w-4 h-4 animate-pulse shrink-0" />
+                        <span>🎙️ AI Podcast Atölyesi</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-4 h-4 shrink-0 text-neutral-400" />
+                        <span>Podcast Atölyesi (Kilitli)</span>
+                      </>
+                    )}
                   </button>
 
                   <button 
-                    onClick={() => setShowQuickGenerate(!showQuickGenerate)}
-                    className={`w-full lg:w-auto px-6 py-4 lg:py-3 rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 border cursor-pointer ${showQuickGenerate ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-white/5 text-white/90 border-white/10 hover:bg-white/10'}`}
+                    onClick={() => {
+                      if (!hasAiAccess) {
+                        alert("Bu derste Yapay Zeka ile hızlı soru üretimi için yönetici izni gereklidir.");
+                        return;
+                      }
+                      setShowQuickGenerate(!showQuickGenerate);
+                    }}
+                    className={`w-full lg:w-auto px-6 py-4 lg:py-3 rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl active:scale-95 border cursor-pointer ${
+                      !hasAiAccess
+                        ? 'bg-neutral-800 text-neutral-400 border-neutral-700 hover:bg-neutral-750'
+                        : showQuickGenerate 
+                        ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' 
+                        : 'bg-white/5 text-white/90 border-white/10 hover:bg-white/10'
+                    }`}
+                    title={hasAiAccess ? "AI İle Hızlı Soru Üret" : "Yapay Zeka Kilitli (Yönetici İzni Gerekli)"}
                   >
-                    {showQuickGenerate ? 'Üretimi İptal Et' : 'AI İle Hızlı Soru Üret'}
+                    {!hasAiAccess ? (
+                      <span className="flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-neutral-400" />
+                        <span>Hızlı Soru Üret (Kilitli)</span>
+                      </span>
+                    ) : (
+                      showQuickGenerate ? 'Üretimi İptal Et' : 'AI İle Hızlı Soru Üret'
+                    )}
                   </button>
                 </div>
               </div>
@@ -5499,6 +6134,7 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
         {showSelfImprovementWorkshop && <SelfImprovementWorkshop 
           uid={userProfile?.uid}
           isAdmin={isAdmin}
+          hasAiAccess={hasAiAccess}
           onClose={() => {
             setShowSelfImprovementWorkshop(false);
             setWorkshopCards(undefined);
@@ -7307,6 +7943,451 @@ TALİMAT: Yukarıdaki slayt içeriğine TAM UYUMLU, bu konu anlatımındaki bilg
                     )}
                   </div>
                 </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Sırça AI Konu Özeti & PDF Yükleme Modalı */}
+      <AnimatePresence>
+        {showAiSummaryModal && (
+          <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 overflow-y-auto">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => !isSummaryProcessing && setShowAiSummaryModal(false)}
+              className="fixed inset-0 bg-neutral-950/80 backdrop-blur-sm"
+            />
+
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="relative w-full max-w-2xl bg-neutral-900 border border-neutral-700/80 rounded-[2.5rem] shadow-2xl p-6 md:p-8 text-white z-10 my-8 overflow-hidden"
+            >
+              {/* Background gradient ambient */}
+              <div className="absolute top-0 right-0 w-64 h-64 bg-emerald-500/10 blur-3xl rounded-full -mr-20 -mt-20 pointer-events-none" />
+              <div className="absolute bottom-0 left-0 w-64 h-64 bg-indigo-500/10 blur-3xl rounded-full -ml-20 -mb-20 pointer-events-none" />
+
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-4 pb-5 border-b border-neutral-800 relative z-10">
+                <div className="flex items-center space-x-3.5">
+                  <div className="w-12 h-12 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-2xl flex items-center justify-center text-neutral-950 shadow-lg shadow-emerald-500/20 shrink-0">
+                    <BookOpen className="w-6 h-6 fill-current" />
+                  </div>
+                  <div>
+                    <h3 className="text-xl md:text-2xl font-black tracking-tight text-white flex items-center gap-2">
+                      <span>Sırça AI Konu Özeti Oluştur</span>
+                      <span className="text-[10px] bg-emerald-950 border border-emerald-700/60 text-emerald-300 px-2 py-0.5 rounded-full font-bold uppercase">SırçaLM</span>
+                    </h3>
+                    <p className="text-xs text-neutral-400 mt-0.5 leading-relaxed">
+                      PDF veya ders notunu yükleyin; yapay zeka sınavda çıkacak maddeleri, tuzakları ve sesli podcasti hazırlasın.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => !isSummaryProcessing && setShowAiSummaryModal(false)}
+                  disabled={isSummaryProcessing}
+                  className="p-2 text-neutral-400 hover:text-white rounded-xl hover:bg-neutral-800 transition-colors disabled:opacity-40 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="mt-6 space-y-6 relative z-10">
+                {/* File Dropzone */}
+                <div>
+                  <label className="text-[11px] font-black uppercase tracking-wider text-neutral-300 flex items-center gap-2 mb-2">
+                    <FileUp className="w-4 h-4 text-emerald-400" />
+                    <span>Dersin PDF veya Word Dosyası</span>
+                  </label>
+                  
+                  <input
+                    type="file"
+                    ref={summaryFileInputRef}
+                    accept=".pdf,.docx,.txt"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) setSummaryPdfFile(file);
+                    }}
+                    className="hidden"
+                  />
+
+                  {summaryPdfFile ? (
+                    <div className="bg-emerald-950/40 border-2 border-emerald-500/50 rounded-2xl p-4 flex items-center justify-between gap-3">
+                      <div className="flex items-center space-x-3 truncate">
+                        <div className="w-10 h-10 bg-emerald-500/20 text-emerald-400 rounded-xl flex items-center justify-center shrink-0">
+                          <CheckCircle className="w-5 h-5" />
+                        </div>
+                        <div className="truncate text-left">
+                          <div className="text-xs font-black text-white truncate">{summaryPdfFile.name}</div>
+                          <div className="text-[10px] text-emerald-300/80 font-bold">
+                            {(summaryPdfFile.size / (1024 * 1024)).toFixed(2)} MB • Dosya Seçildi
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSummaryPdfFile(null);
+                          if (summaryFileInputRef.current) summaryFileInputRef.current.value = '';
+                        }}
+                        disabled={isSummaryProcessing}
+                        className="text-neutral-400 hover:text-rose-400 text-xs font-bold px-2 py-1 hover:bg-rose-950/30 rounded-lg transition-colors shrink-0"
+                      >
+                        Kaldır
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      onClick={() => !isSummaryProcessing && summaryFileInputRef.current?.click()}
+                      className="border-2 border-dashed border-neutral-700 hover:border-emerald-500/60 bg-neutral-950/50 hover:bg-neutral-800/40 rounded-2xl p-6 text-center cursor-pointer transition-all group"
+                    >
+                      <div className="w-12 h-12 bg-neutral-800 group-hover:bg-emerald-500/20 text-neutral-400 group-hover:text-emerald-400 rounded-2xl flex items-center justify-center mx-auto mb-3 transition-colors">
+                        <FileUp className="w-6 h-6" />
+                      </div>
+                      <div className="text-xs font-black text-white uppercase tracking-wider">
+                        PDF veya Word Belgesi Seçin
+                      </div>
+                      <p className="text-[11px] text-neutral-400 mt-1">
+                        Cihazınızdaki konu anlatımı veya mevzuat dosyasını buraya yükleyin
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Or paste text */}
+                <div>
+                  <label className="text-[11px] font-black uppercase tracking-wider text-neutral-300 flex items-center gap-2 mb-2">
+                    <Edit3 className="w-4 h-4 text-indigo-400" />
+                    <span>Veya Metni Buraya Yapıştırın (Opsiyonel)</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={summaryPastedText}
+                    onChange={(e) => setSummaryPastedText(e.target.value)}
+                    disabled={isSummaryProcessing}
+                    placeholder="Elinizde metin varsa buraya yapıştırabilirsiniz..."
+                    className="w-full bg-neutral-950/60 border border-neutral-800 rounded-2xl p-3 text-xs text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium resize-none leading-relaxed"
+                  />
+                </div>
+
+                {/* Configuration Row */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-wider text-neutral-400 block mb-1.5">
+                      Hedef Sınav
+                    </label>
+                    <select
+                      value={summaryExamType}
+                      onChange={(e) => setSummaryExamType(e.target.value)}
+                      disabled={isSummaryProcessing}
+                      className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2.5 text-xs font-bold text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                    >
+                      {EXAM_TYPES.map(ex => (
+                        <option key={ex.id} value={ex.name}>{ex.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-wider text-neutral-400 block mb-1.5 flex items-center justify-between">
+                      <span>Bilgi Kartı Sayısı</span>
+                      {summaryCardCount === 0 && (
+                        <span className="text-[9px] text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
+                          Önerilen
+                        </span>
+                      )}
+                    </label>
+                    <select
+                      value={summaryCardCount}
+                      onChange={(e) => setSummaryCardCount(parseInt(e.target.value))}
+                      disabled={isSummaryProcessing}
+                      className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2.5 text-xs font-bold text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                    >
+                      <option value={0}>🤖 Otomatik (İçeriği Anla & Yetecek Kadar Oluştur)</option>
+                      {[3, 5, 8, 10, 15, 20, 25, 30, 40, 50].map(cnt => (
+                        <option key={cnt} value={cnt}>{cnt} Adet Nokta Atışı Kart</option>
+                      ))}
+                    </select>
+                    {summaryCardCount === 0 ? (
+                      <p className="text-[10px] text-emerald-300/80 mt-1.5 font-medium leading-relaxed">
+                        ✨ Yüklediğiniz PDF'in uzunluğunu ve konu yoğunluğunu anlayıp tam gerektiği kadar kart oluşturur.
+                      </p>
+                    ) : (
+                      <p className="text-[10px] text-neutral-400 mt-1.5 font-medium">
+                        Manuel olarak tam {summaryCardCount} adet özet kartı hedeflenir.
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-wider text-neutral-400 block mb-1.5">
+                      Yapay Zeka Modeli
+                    </label>
+                    <select
+                      value={summaryModelId}
+                      onChange={(e) => setSummaryModelId(e.target.value)}
+                      disabled={isSummaryProcessing}
+                      className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2.5 text-xs font-bold text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                    >
+                      {UPLOADER_MODELS.map(m => (
+                        <option key={m.id} value={m.id}>{m.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Advanced Options: OCR & Nanobana Slayt Yöntemi */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  {/* OCR Support Toggle */}
+                  <div 
+                    onClick={() => !isSummaryProcessing && setSummaryUseOcr(!summaryUseOcr)}
+                    className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                      summaryUseOcr 
+                        ? 'bg-amber-950/30 border-amber-500/50 text-white shadow-xs' 
+                        : 'bg-neutral-950/40 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                        summaryUseOcr ? 'bg-amber-500/20 text-amber-300' : 'bg-neutral-800 text-neutral-400'
+                      }`}>
+                        <ScanText className="w-4 h-4" />
+                      </div>
+                      <div className="truncate">
+                        <div className="text-xs font-black flex items-center gap-1.5 truncate">
+                          <span>Akıllı OCR Desteği</span>
+                          <span className={`text-[8px] font-black px-1.5 py-0.5 rounded tracking-wider uppercase ${
+                            summaryUseOcr ? 'bg-amber-500/30 text-amber-200' : 'bg-neutral-800 text-neutral-400'
+                          }`}>
+                            Taranmış PDF
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-neutral-400 truncate mt-0.5">
+                          Taranmış veya resimli PDF sayfalarını görerek okur
+                        </p>
+                      </div>
+                    </div>
+                    <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-all ${
+                      summaryUseOcr ? 'border-amber-400 bg-amber-500' : 'border-neutral-700 bg-transparent'
+                    }`}>
+                      {summaryUseOcr && <CheckCircle className="w-4 h-4 text-neutral-950" />}
+                    </div>
+                  </div>
+
+                  {/* Nanobana Slide Method Toggle */}
+                  <div 
+                    onClick={() => !isSummaryProcessing && setSummaryNanobanaStyle(!summaryNanobanaStyle)}
+                    className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                      summaryNanobanaStyle 
+                        ? 'bg-emerald-950/30 border-emerald-500/50 text-white shadow-xs' 
+                        : 'bg-neutral-950/40 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                        summaryNanobanaStyle ? 'bg-emerald-500/20 text-emerald-300' : 'bg-neutral-800 text-neutral-400'
+                      }`}>
+                        <Presentation className="w-4 h-4" />
+                      </div>
+                      <div className="truncate">
+                        <div className="text-xs font-black flex items-center gap-1.5 truncate">
+                          <span>Nanobana Slayt Yöntemi</span>
+                          <span className={`text-[8px] font-black px-1.5 py-0.5 rounded tracking-wider uppercase ${
+                            summaryNanobanaStyle ? 'bg-emerald-500/30 text-emerald-200' : 'bg-neutral-800 text-neutral-400'
+                          }`}>
+                            Pedagojik
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-neutral-400 truncate mt-0.5">
+                          Her iki yana yaslı, adeta slayt gibi akıcı anlatım
+                        </p>
+                      </div>
+                    </div>
+                    <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-all ${
+                      summaryNanobanaStyle ? 'border-emerald-400 bg-emerald-500' : 'border-neutral-700 bg-transparent'
+                    }`}>
+                      {summaryNanobanaStyle && <CheckCircle className="w-4 h-4 text-neutral-950" />}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Processing State Indicator */}
+                {isSummaryProcessing && (
+                  <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-2xl p-4 flex items-center space-x-3.5 animate-pulse">
+                    <Loader2 className="w-5 h-5 text-emerald-400 animate-spin shrink-0" />
+                    <div className="text-left">
+                      <div className="text-xs font-black text-emerald-300">İşlem Devam Ediyor...</div>
+                      <div className="text-[11px] text-neutral-300 font-medium mt-0.5">{summaryProgressText}</div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Modal Footer */}
+              <div className="mt-8 pt-5 border-t border-neutral-800 flex items-center justify-end gap-3 relative z-10">
+                <button
+                  type="button"
+                  onClick={() => setShowAiSummaryModal(false)}
+                  disabled={isSummaryProcessing}
+                  className="px-5 py-3 rounded-xl text-neutral-400 hover:text-white font-bold text-xs uppercase tracking-wider transition-colors disabled:opacity-40"
+                >
+                  İptal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateAiSummary}
+                  disabled={isSummaryProcessing || (!summaryPdfFile && !summaryPastedText.trim())}
+                  className="px-6 py-3.5 bg-gradient-to-r from-emerald-500 via-teal-600 to-indigo-600 hover:brightness-110 disabled:opacity-50 text-white rounded-xl font-black text-xs uppercase tracking-wider shadow-lg flex items-center space-x-2 transition-all active:scale-95 cursor-pointer"
+                >
+                  {isSummaryProcessing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>İşleniyor...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4 text-emerald-200" />
+                      <span>Konu Özetini Oluştur</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Kursun Diğer Konu Özetleri Kataloğu Modalı */}
+      <AnimatePresence>
+        {showOtherSummariesModal && (
+          <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 overflow-y-auto">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowOtherSummariesModal(false)}
+              className="fixed inset-0 bg-neutral-950/80 backdrop-blur-sm"
+            />
+
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="relative w-full max-w-3xl bg-neutral-900 border border-neutral-700/80 rounded-[2.5rem] shadow-2xl p-6 md:p-8 text-white z-10 my-8 overflow-hidden"
+            >
+              {/* Background gradient ambient */}
+              <div className="absolute top-0 right-0 w-64 h-64 bg-emerald-500/10 blur-3xl rounded-full -mr-20 -mt-20 pointer-events-none" />
+              <div className="absolute bottom-0 left-0 w-64 h-64 bg-indigo-500/10 blur-3xl rounded-full -ml-20 -mb-20 pointer-events-none" />
+
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-4 pb-5 border-b border-neutral-800 relative z-10">
+                <div className="flex items-center space-x-3.5">
+                  <div className="w-12 h-12 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-2xl flex items-center justify-center text-neutral-950 shadow-lg shadow-emerald-500/20 shrink-0">
+                    <Layers className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-xl md:text-2xl font-black tracking-tight text-white flex items-center gap-2">
+                      <span>Ders Konu Özetleri Kataloğu</span>
+                      <span className="text-[10px] bg-emerald-950 border border-emerald-700/60 text-emerald-300 px-2 py-0.5 rounded-full font-bold uppercase">
+                        {courseSummaries.length} Özet
+                      </span>
+                    </h3>
+                    <p className="text-xs text-neutral-400 mt-0.5 leading-relaxed">
+                      Yönetici tarafından hazırlanan zengin konu notlarını, slayt anlatımlarını ve sesli podcastleri tüm dersler için buradan inceleyebilirsiniz.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowOtherSummariesModal(false)}
+                  className="p-2 text-neutral-400 hover:text-white rounded-xl hover:bg-neutral-800 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Modal Body: List of summaries */}
+              <div className="mt-6 max-h-[60vh] overflow-y-auto pr-1 space-y-3 relative z-10 custom-scrollbar">
+                {courseSummaries.length === 0 ? (
+                  <div className="p-8 text-center bg-neutral-950/40 rounded-2xl border border-neutral-800">
+                    <BookOpen className="w-10 h-10 text-neutral-600 mx-auto mb-2" />
+                    <p className="text-sm font-bold text-neutral-300">Henüz Konu Özeti Bulunmuyor</p>
+                    <p className="text-xs text-neutral-500 mt-1">Yönetici herhangi bir derste PDF veya ders notu yüklediğinde özet burada listelenecektir.</p>
+                  </div>
+                ) : (
+                  courseSummaries.map((summary) => {
+                    const isCurrent = summary.lessonId === currentLesson.id || summary.lessonId === activeLessonId;
+                    return (
+                      <div
+                        key={summary.id || summary.testId}
+                        className={`p-4 md:p-5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                          isCurrent
+                            ? 'bg-emerald-950/30 border-emerald-500/40'
+                            : 'bg-neutral-800/60 hover:bg-neutral-800 border-neutral-700/60'
+                        }`}
+                      >
+                        <div className="space-y-1.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-neutral-700 text-neutral-200">
+                              {summary.lessonTitle || 'Ders'}
+                            </span>
+                            {isCurrent && (
+                              <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                                Şu Anki Ders
+                              </span>
+                            )}
+                            <span className="text-[10px] font-bold text-neutral-400">
+                              {summary.questionCount ? `${summary.questionCount} Kart` : 'Nokta Atışı'}
+                            </span>
+                          </div>
+                          <h4 className="text-sm md:text-base font-bold text-white truncate">
+                            {summary.title || `${summary.lessonTitle || 'Ders'} Konu Özeti`}
+                          </h4>
+                          <div className="flex flex-wrap items-center gap-2 text-[10px] text-neutral-400">
+                            <span className="flex items-center gap-1">
+                              <Sparkles className="w-3 h-3 text-amber-400" />
+                              <span>Nanobana Slayt</span>
+                            </span>
+                            <span>•</span>
+                            <span className="flex items-center gap-1">
+                              <Headphones className="w-3 h-3 text-indigo-400" />
+                              <span>Sesli Podcast</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => handleOpenSummary(summary)}
+                          disabled={isLoadingOtherSummary}
+                          className="px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:brightness-110 active:scale-95 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center space-x-2 transition-all cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          {isLoadingOtherSummary ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-neutral-950" />
+                          ) : (
+                            <BookOpen className="w-4 h-4 text-neutral-950" />
+                          )}
+                          <span>Özeti Aç & Çalış</span>
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Modal Footer */}
+              <div className="mt-6 pt-4 border-t border-neutral-800 flex items-center justify-between relative z-10 text-xs text-neutral-400">
+                <span>Toplam {courseSummaries.length} adet konu özeti mevcut</span>
+                <button
+                  type="button"
+                  onClick={() => setShowOtherSummariesModal(false)}
+                  className="px-4 py-2 rounded-xl text-neutral-300 hover:text-white font-bold transition-colors cursor-pointer hover:bg-neutral-800"
+                >
+                  Kapat
+                </button>
               </div>
             </motion.div>
           </div>

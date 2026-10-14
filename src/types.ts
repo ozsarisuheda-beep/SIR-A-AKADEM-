@@ -45,6 +45,7 @@ export interface Lesson {
     courseId: string;
     lessonId: string;
   };
+  disableStudentAi?: boolean;
 }
 
 export interface Test {
@@ -103,6 +104,8 @@ export interface Question {
   isSummary?: boolean;
   summaryTip?: string;
   userWrongAnswer?: number;
+  imageUrl?: string;
+  imagePrompt?: string;
 }
 
 export interface Vocabulary {

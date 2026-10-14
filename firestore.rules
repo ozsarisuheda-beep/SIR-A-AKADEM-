@@ -93,7 +93,7 @@ service cloud.firestore {
     }
 
     match /{path=**}/vocabulary/{vocabId} {
-      allow read: if isAuthenticated();
+      allow read: if true;
     }
 
     match /{path=**}/flashcards/{cardId} {
@@ -102,6 +102,11 @@ service cloud.firestore {
 
     match /{path=**}/mnemonics/{mnemonicId} {
       allow read: if isAuthenticated();
+    }
+
+    match /{path=**}/topic_summaries/{summaryId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
     }
     // ===============================================================
 
@@ -178,10 +183,15 @@ service cloud.firestore {
           allow write: if isAdmin() || (isAuthenticated() && (request.resource == null || request.resource.data.createdBy == request.auth.uid) && (resource == null || resource.data.createdBy == request.auth.uid));
         }
       }
+
+      match /topic_summaries/{summaryId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin();
+      }
     }
 
     match /global_vocabulary/{vocabId} {
-      allow read: if isAuthenticated();
+      allow read: if true;
       allow write: if isAdmin();
     }
 

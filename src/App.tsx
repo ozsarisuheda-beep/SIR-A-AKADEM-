@@ -597,6 +597,7 @@ function AppContent() {
         <PWADebugModal
           isOpen={showPWADebugModal}
           onClose={() => setShowPWADebugModal(false)}
+          isAdmin={false}
         />
         <AuthScreen onLogin={handleLogin} />
       </>
@@ -613,6 +614,7 @@ function AppContent() {
       <PWADebugModal
         isOpen={showPWADebugModal}
         onClose={() => setShowPWADebugModal(false)}
+        isAdmin={userProfile?.role === 'admin'}
       />
 
       <Navbar 
@@ -623,6 +625,7 @@ function AppContent() {
         graduationBadgeCount={graduationBadgeCount}
         onHome={handleResetNavigation}
         onNotificationClick={handleNotificationClick}
+        onOpenPWADebug={() => setShowPWADebugModal(true)}
       />
 
       <AnimatePresence>

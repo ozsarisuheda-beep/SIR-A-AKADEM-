@@ -63,8 +63,10 @@ export const SelfImprovementWorkshop: React.FC<{
   onCardsGenerated?: (cards: WorkshopCard[]) => void,
   onTestGenerated?: (testId?: string) => void,
   uid?: string,
-  isAdmin?: boolean
-}> = ({ onClose, initialCards, startIndex = 0, onDeleteCard, lessonContext, defaultTab = 'cards', activePodcastToLoad, onCardsGenerated, onTestGenerated, uid: propUid, isAdmin = false }) => {
+  isAdmin?: boolean,
+  hasAiAccess?: boolean
+}> = ({ onClose, initialCards, startIndex = 0, onDeleteCard, lessonContext, defaultTab = 'cards', activePodcastToLoad, onCardsGenerated, onTestGenerated, uid: propUid, isAdmin = false, hasAiAccess: propHasAiAccess }) => {
+  const hasAiAccess = isAdmin || propHasAiAccess === true;
   
   // Tabs: 'cards' | 'podcast' | 'chat' | 'slides'
   const [activeTab, setActiveTab] = useState<'cards' | 'podcast' | 'chat' | 'slides'>(defaultTab as any);
@@ -477,6 +479,10 @@ export const SelfImprovementWorkshop: React.FC<{
 
   const handleSendChatMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (!hasAiAccess) {
+      alert("Bu ders içerisinde Yapay Zeka kullanımı yönetici tarafından kilitlenmiştir veya erişim izniniz bulunmamaktadır.");
+      return;
+    }
     if (!chatInput.trim() && chatUploadedImages.length === 0) return;
     if (isChatGenerating) return;
 
@@ -578,6 +584,10 @@ export const SelfImprovementWorkshop: React.FC<{
   };
 
   const handleGenerateTestFromChat = async () => {
+    if (!hasAiAccess) {
+      alert("Bu ders içerisinde Yapay Zeka ile test üretimi için yönetici izni gereklidir.");
+      return;
+    }
     if (isTestGenerating) return;
     if (!lessonContext?.id) {
       alert("Lütfen bir ders seçtiğinizden emin olun.");
@@ -1047,6 +1057,10 @@ export const SelfImprovementWorkshop: React.FC<{
 
   // Generate Podcast Script from text using Gemini
   const generatePodcast = async (overrideText?: string, autoGenerateCards?: boolean) => {
+    if (!hasAiAccess) {
+      alert("Bu ders içerisinde Yapay Zeka ile podcast üretimi için yönetici izni gereklidir.");
+      return;
+    }
     const textToUse = overrideText || podcastText;
     if (!textToUse.trim()) {
       alert("Lütfen önce podcast haline getirmek istediğiniz bir ders içeriği, soru veya kanun fıkrası girin.");
@@ -2159,13 +2173,19 @@ export const SelfImprovementWorkshop: React.FC<{
 
                     <button
                       onClick={() => generatePodcast(undefined, true)}
-                      disabled={isGenerating || !podcastText.trim()}
+                      disabled={!hasAiAccess || isGenerating || !podcastText.trim()}
                       className="w-full max-w-sm py-4 bg-gradient-to-r from-indigo-600 to-purple-600 text-white rounded-full font-black text-sm flex items-center justify-center gap-2 hover:from-indigo-500 hover:to-purple-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed hover:scale-103 shadow-lg shadow-indigo-600/10 transition-all uppercase tracking-wider"
+                      title={hasAiAccess ? "Yapay Zeka Podcasti Başlat" : "Yapay Zeka Kilitli (Yönetici İzni Gerekli)"}
                     >
                       {isGenerating ? (
                         <>
                           <Loader2 size={16} className="animate-spin" />
                           PODCAST YAPILANDIRILIYOR...
+                        </>
+                      ) : !hasAiAccess ? (
+                        <>
+                          <Lock size={16} />
+                          Yapay Zeka Podcast (Kilitli)
                         </>
                       ) : (
                         <>
@@ -2399,14 +2419,14 @@ export const SelfImprovementWorkshop: React.FC<{
                     autoComplete="off"
                     value={chatInput}
                     onChange={e => setChatInput(e.target.value)}
-                    placeholder="Sırça AI'a test kurallarınızı yazın (Örn: 20 soru TYT Kimya)..."
-                    className="flex-1 bg-neutral-950 border border-neutral-800 focus:border-indigo-600 outline-none p-3 px-4 rounded-xl text-xs sm:text-sm text-neutral-200"
-                    disabled={isChatGenerating}
+                    placeholder={hasAiAccess ? "Sırça AI'a test kurallarınızı yazın (Örn: 20 soru TYT Kimya)..." : "Yapay Zeka kilitli (Yönetici izni gereklidir)..."}
+                    className="flex-1 bg-neutral-950 border border-neutral-800 focus:border-indigo-600 outline-none p-3 px-4 rounded-xl text-xs sm:text-sm text-neutral-200 disabled:opacity-50"
+                    disabled={!hasAiAccess || isChatGenerating}
                   />
 
                   <button
                     type="submit"
-                    disabled={isChatGenerating || (!chatInput.trim() && chatUploadedImages.length === 0)}
+                    disabled={!hasAiAccess || isChatGenerating || (!chatInput.trim() && chatUploadedImages.length === 0)}
                     className="w-10 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors shrink-0 shadow-lg shadow-indigo-600/10"
                   >
                     <Send size={15} />
@@ -2516,11 +2536,12 @@ export const SelfImprovementWorkshop: React.FC<{
               <button
                 type="button"
                 onClick={handleGenerateTestFromChat}
-                disabled={isTestGenerating || isChatGenerating}
+                disabled={!hasAiAccess || isTestGenerating || isChatGenerating}
                 className="w-full py-3.5 bg-gradient-to-r from-indigo-600 to-purple-600 text-white hover:from-indigo-500 hover:to-purple-500 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all shadow-md active:scale-98 disabled:opacity-40 disabled:cursor-not-allowed uppercase selection:bg-indigo-900 select-none cursor-pointer"
+                title={hasAiAccess ? "İnteraktif Soru Üret" : "Yapay Zeka Kilitli (Yönetici İzni Gerekli)"}
               >
-                <Sparkles size={13} className="shrink-0" />
-                İnteraktif Soru Üret!
+                {!hasAiAccess ? <Lock size={13} className="shrink-0" /> : <Sparkles size={13} className="shrink-0" />}
+                {!hasAiAccess ? 'Soru Üretimi (Kilitli)' : 'İnteraktif Soru Üret!'}
               </button>
 
               {lastGeneratedTestId && (

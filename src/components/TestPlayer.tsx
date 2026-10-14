@@ -4,7 +4,8 @@ import {
   CheckCircle, XCircle, ChevronRight, ChevronLeft, ChevronDown, ArrowLeft, RotateCcw, 
   Award, ArrowUp, Eye, EyeOff, Palette, Trophy, Sparkles, Pencil, MessageSquare, 
   MessageCircle, Send, User, Bot, Maximize2, Volume2, VolumeX, Square, Play, Pause, Pin, Trash2, Phone,
-  BrainCircuit, X, Check, Loader2, Mic, Upload, AlertCircle, Plus, Globe, FileDown, Printer, Languages, AlertTriangle
+  BrainCircuit, X, Check, Loader2, Mic, Upload, AlertCircle, Plus, Globe, FileDown, Printer, Languages, AlertTriangle,
+  Presentation, ZoomIn
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
@@ -22,7 +23,7 @@ import DrawingCanvas from './DrawingCanvas';
 import { SircaLiveAudio } from './SircaLiveAudio';
 import KpssMapGame from './KpssMapGame';
 import { useTheme, THEMES } from '../context/ThemeContext';
-import { formatExamText, cleanOptionText, prepareTextForSpeech, pcmToWavBlobUrl } from '../lib/textUtils';
+import { formatExamText, cleanOptionText, prepareTextForSpeech, pcmToWavBlobUrl, formatSlideSummaryText } from '../lib/textUtils';
 import { UPLOADER_MODELS } from '../constants';
 
 import { askSircaAI, streamSircaAI, generateSpeech, extractSingleQuestionFromText, generateNewQuestionFromExplanation, generateQuestionPodcastScript, generateChapterPodcastScript } from '../services/geminiService';
@@ -107,6 +108,7 @@ interface TestPlayerProps {
   lessonId: string;
   testId?: string;
   userProfile?: UserProfile | null;
+  hasAiAccess?: boolean;
   onQuestionAdded?: (q: Question) => void;
   onQuestionUpdated?: (q: Question) => void;
   onQuestionDeleted?: (questionId: string) => void;
@@ -310,7 +312,14 @@ const QuestionCard = React.memo(({
   onPlayQuestionPodcast,
   onStopQuestionPodcast,
   userProfile,
-  isBranchExam = false
+  isBranchExam = false,
+  isDrawingMode,
+  onToggleDrawingMode,
+  courseTitle,
+  lessonTitle,
+  courseId,
+  lessonId,
+  onQuestionUpdated
 }: {
   question: Question;
   globalIdx: number;
@@ -338,6 +347,13 @@ const QuestionCard = React.memo(({
   onStopQuestionPodcast?: () => void;
   userProfile?: UserProfile;
   isBranchExam?: boolean;
+  isDrawingMode?: boolean;
+  onToggleDrawingMode?: () => void;
+  courseTitle?: string;
+  lessonTitle?: string;
+  courseId?: string;
+  lessonId?: string;
+  onQuestionUpdated?: (q: Question) => void;
 }) => {
   const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -347,6 +363,112 @@ const QuestionCard = React.memo(({
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const [localShowAI, setLocalShowAI] = useState(false);
   const [questionPodcastExists, setQuestionPodcastExists] = useState(false);
+  const [isGeneratingNanobana, setIsGeneratingNanobana] = useState(false);
+  const [zoomedImage, setZoomedImage] = useState<string | null>(null);
+  const [isSlideViewMode, setIsSlideViewMode] = useState(true);
+
+  const { title: slideTitle, body: slideBody } = useMemo(() => {
+    if (!question.isSummary) return { title: undefined, body: question.text };
+    return formatSlideSummaryText(question.text);
+  }, [question.isSummary, question.text]);
+
+  const slideMarkdownComponents = useMemo(() => ({
+    ...safeMarkdownComponents,
+    p: ({ children, ...props }: any) => (
+      <p className="text-justify [text-align:justify] [text-justify:inter-word] text-neutral-800 text-sm md:text-base leading-relaxed md:leading-loose my-3 tracking-normal" {...props}>
+        {children}
+      </p>
+    ),
+    li: ({ children, ...props }: any) => (
+      <li className="text-justify [text-align:justify] [text-justify:inter-word] text-neutral-800 text-sm md:text-base leading-relaxed md:leading-loose my-2 flex items-start gap-2.5" {...props}>
+        <span className="w-2 h-2 rounded-full bg-emerald-500 mt-2 shrink-0 shadow-xs" />
+        <div className="flex-1 text-justify [text-align:justify] [text-justify:inter-word]">{children}</div>
+      </li>
+    ),
+    ul: ({ children, ...props }: any) => (
+      <ul className="space-y-2.5 my-3.5 list-none pl-0" {...props}>
+        {children}
+      </ul>
+    ),
+    ol: ({ children, ...props }: any) => (
+      <ol className="space-y-2.5 my-3.5 list-decimal pl-5 text-justify [text-align:justify]" {...props}>
+        {children}
+      </ol>
+    ),
+    h1: ({ children, ...props }: any) => (
+      <h1 className="text-lg md:text-xl font-black text-indigo-950 bg-gradient-to-r from-indigo-50 to-purple-50/50 border-l-4 border-indigo-600 px-4 py-2.5 rounded-r-2xl my-4 shadow-xs tracking-tight" {...props}>
+        {children}
+      </h1>
+    ),
+    h2: ({ children, ...props }: any) => (
+      <h2 className="text-base md:text-lg font-black text-indigo-950 bg-indigo-50/70 border-l-4 border-indigo-500 px-3.5 py-2 rounded-r-xl my-3 shadow-xs" {...props}>
+        {children}
+      </h2>
+    ),
+    h3: ({ children, ...props }: any) => (
+      <h3 className="text-sm md:text-base font-black text-indigo-950 border-b border-indigo-100 pb-1.5 my-3 flex items-center gap-2" {...props}>
+        {children}
+      </h3>
+    ),
+    strong: ({ children, ...props }: any) => (
+      <strong className="font-extrabold text-indigo-950" {...props}>
+        {children}
+      </strong>
+    ),
+    blockquote: ({ children, ...props }: any) => (
+      <blockquote className="border-l-4 border-amber-500 bg-amber-50/70 p-4 rounded-r-2xl my-3 italic text-neutral-800 text-justify [text-align:justify]" {...props}>
+        {children}
+      </blockquote>
+    )
+  }), []);
+
+  const handleGenerateNanobana = async () => {
+    if (!hasAiAccess) {
+      alert("Nanobana slayt şeması üretimi için yapay zeka erişim izni gereklidir. Yönetici izin vermediğinde bu özellik kullanılamaz.");
+      return;
+    }
+    if (isGeneratingNanobana) return;
+    setIsGeneratingNanobana(true);
+    try {
+      const promptContext = `AKADEMİK DERS SLAYTI ŞEMASI & ZİHİN HARİTASI (NANOBANA 2 ÇİZİMİ):
+DERS: "${courseTitle || ''} - ${lessonTitle || ''}"
+SLAYT BAŞLIĞI: "${slideTitle || 'Konu Özeti'}"
+SLAYT İÇERİĞİ / MADDELERİ:
+${slideBody.slice(0, 1500)}
+
+TALİMAT: Bu ders konusunu bir üniversite/akademi slayt sunumunda öğrencilere en etkili, şematik ve pedagojik şekilde anlatacak bir görsel infografik / şematik diyagram / kavram haritası çizimi üret. Görselde konuyla alakalı simgeler, akış şemaları ve şematik bloklar yer almalıdır. Temiz, akademik tipografi ve net vektörel slayt estetiği uygula.`;
+
+      const response = await fetch("/api/gemini/generate-image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: promptContext,
+          aspectRatio: "4:3"
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error("Nanobana görseli oluşturulamadı.");
+      }
+
+      const data = await response.json();
+      if (data.imageUrl) {
+        const qCourseId = question.courseId || courseId;
+        const qLessonId = question.lessonId || lessonId;
+        if (qCourseId && qLessonId && question.id) {
+          const questionRef = doc(db, 'courses', qCourseId, 'lessons', qLessonId, 'questions', question.id);
+          await updateDoc(questionRef, { imageUrl: data.imageUrl });
+        }
+        const updatedQuestion = { ...question, imageUrl: data.imageUrl };
+        onQuestionUpdated?.(updatedQuestion);
+      }
+    } catch (err: any) {
+      console.error("Nanobana generation error:", err);
+      alert("Nanobana görseli oluşturulurken hata: " + (err.message || String(err)));
+    } finally {
+      setIsGeneratingNanobana(false);
+    }
+  };
 
   useEffect(() => {
     const checkQuestionPodcast = async () => {
@@ -575,27 +697,96 @@ const QuestionCard = React.memo(({
 
   if (question.isSummary) {
     return (
-      <div className="bg-white p-4 md:p-8 md:rounded-3xl border-y md:border border-neutral-200 shadow-sm space-y-6 relative overflow-hidden">
+      <div className={`bg-white p-4 md:p-8 md:rounded-3xl border-y md:border border-neutral-200 shadow-md space-y-6 relative overflow-hidden transition-all duration-300 ${isSlideViewMode ? 'ring-2 ring-indigo-500/10' : ''}`}>
         {/* Decorative Background Glows */}
-        <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-500/5 blur-3xl rounded-full -mr-16 -mt-16 pointer-events-none" />
-        
+        <div className="absolute top-0 right-0 w-48 h-48 bg-indigo-500/5 blur-3xl rounded-full -mr-16 -mt-16 pointer-events-none" />
+        <div className="absolute bottom-0 left-0 w-48 h-48 bg-emerald-500/5 blur-3xl rounded-full -ml-16 -mb-16 pointer-events-none" />
+
         {/* Upper Info Row */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-100 pb-4">
-          <div className="flex items-center space-x-2">
-            <span className={`${theme?.bg || 'bg-indigo-600'} text-white px-3 py-1 rounded-lg font-black text-[10px] uppercase tracking-widest`}>
-              Konu Özet Kartı {globalIdx + 1}
+          <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+            <span className={`${theme?.bg || 'bg-gradient-to-r from-emerald-600 via-teal-600 to-indigo-700'} text-white px-3 py-1.5 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-sm flex items-center gap-1.5`}>
+              <Presentation className="w-3.5 h-3.5" />
+              <span>Slayt / Not #{globalIdx + 1}</span>
             </span>
-            <span className="text-[10px] font-black text-neutral-400 uppercase tracking-widest">
-              Nokta Atışı KPSS Bilgisi
+            <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2.5 py-1 rounded-lg uppercase tracking-wider">
+              Nokta Atışı Bilgi
             </span>
+            {question.imageUrl && (
+              <span className="text-[10px] font-black text-amber-700 bg-amber-50 border border-amber-300/60 px-2.5 py-1 rounded-lg uppercase tracking-wider flex items-center gap-1">
+                <Sparkles className="w-3 h-3 text-amber-500" />
+                Nanobana 2 Şemalı
+              </span>
+            )}
           </div>
           
-          {/* Audio dynamics */}
-          <div className="flex items-center space-x-2 self-start sm:self-auto">
+          {/* Tools & Audio dynamics */}
+          <div className="flex items-center space-x-2 self-start sm:self-auto flex-wrap gap-y-1">
+            {/* View Mode Toggle (Slide vs Card) */}
+            <button
+              type="button"
+              onClick={() => setIsSlideViewMode(!isSlideViewMode)}
+              className={`p-1.5 px-2.5 rounded-xl border text-[10px] font-black uppercase tracking-wider flex items-center space-x-1.5 transition-all shadow-sm active:scale-90 ${
+                isSlideViewMode 
+                  ? 'bg-indigo-600 border-indigo-500 text-white shadow-indigo-500/20' 
+                  : 'bg-neutral-50 border-neutral-200 text-neutral-600 hover:bg-neutral-100'
+              }`}
+              title={isSlideViewMode ? "Klasik Kart Görünümüne Geç" : "Akademik Slayt Görünümüne Geç"}
+            >
+              <Presentation className="w-3.5 h-3.5" />
+              <span>{isSlideViewMode ? 'Slayt Modu' : 'Kart Modu'}</span>
+            </button>
+
+            {/* Nanobana 2 Action Button */}
+            {!question.imageUrl ? (
+              <button
+                type="button"
+                onClick={handleGenerateNanobana}
+                disabled={isGeneratingNanobana || !hasAiAccess}
+                className={`p-1.5 px-2.5 rounded-xl border text-[10px] font-black uppercase tracking-wider flex items-center space-x-1.5 transition-all shadow-sm active:scale-90 disabled:opacity-50 ${
+                  hasAiAccess 
+                    ? 'bg-gradient-to-r from-amber-50 to-orange-50 border-amber-300 text-amber-800 hover:bg-amber-100' 
+                    : 'bg-neutral-100 border-neutral-200 text-neutral-400 cursor-not-allowed'
+                }`}
+                title={hasAiAccess ? "Nanobana 2 ile Slayt Şeması ve Zihin Haritası Çiz" : "Yapay Zeka Kilitli (Yönetici İzni Gerekli)"}
+              >
+                {isGeneratingNanobana ? <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" /> : <Palette className={`w-3.5 h-3.5 ${hasAiAccess ? 'text-amber-600' : 'text-neutral-400'}`} />}
+                <span className="hidden xs:inline">{isGeneratingNanobana ? 'Şema Çiziliyor...' : (hasAiAccess ? 'Nanobana Şeması' : 'Şema (Kilitli)')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setZoomedImage(question.imageUrl!)}
+                className="p-1.5 px-2.5 rounded-xl border bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100 text-[10px] font-black uppercase tracking-wider flex items-center space-x-1.5 transition-all shadow-sm active:scale-90"
+                title="Nanobana 2 Slayt Şemasını Büyüt"
+              >
+                <ZoomIn className="w-3.5 h-3.5 text-amber-600" />
+                <span className="hidden xs:inline">Şemayı Büyüt</span>
+              </button>
+            )}
+
+            {/* Drawing / Pen Mode Toggle */}
+            {onToggleDrawingMode && (
+              <button
+                type="button"
+                onClick={onToggleDrawingMode}
+                className={`p-1.5 px-2.5 rounded-xl border text-[10px] font-black uppercase tracking-wider flex items-center space-x-1.5 transition-all shadow-sm active:scale-90 ${
+                  isDrawingMode 
+                    ? 'bg-purple-600 border-purple-400 text-white shadow-purple-500/20' 
+                    : 'bg-neutral-50 border-neutral-200 text-neutral-600 hover:bg-neutral-100'
+                }`}
+                title={isDrawingMode ? "Çizim / Kalem Modunu Kapat" : "Kalem / Vurgulayıcı ile Not Al"}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span className="hidden xs:inline">{isDrawingMode ? 'Kalem Açık' : 'Kalem'}</span>
+              </button>
+            )}
+
+            {/* Speech Player controls */}
             <button 
               onMouseDown={(e) => e.preventDefault()}
               onClick={handlePlayPause}
-              className={`p-1.5 rounded-lg border ${speechState === 'playing' ? 'bg-blue-50 border-blue-200 text-blue-500' : speechState === 'paused' ? 'bg-yellow-50 border-yellow-200 text-yellow-600' : 'bg-neutral-50 border-neutral-200 text-neutral-400 hover:text-neutral-600'} transition-all flex items-center justify-center shadow-sm`}
+              className={`p-1.5 rounded-xl border ${speechState === 'playing' ? 'bg-blue-50 border-blue-200 text-blue-500' : speechState === 'paused' ? 'bg-yellow-50 border-yellow-200 text-yellow-600' : 'bg-neutral-50 border-neutral-200 text-neutral-400 hover:text-neutral-600'} transition-all flex items-center justify-center shadow-sm`}
               title={speechState === 'playing' ? "Duraklat" : speechState === 'paused' ? "Devam Et" : "Sesli Oku"}
             >
               {speechState === 'playing' ? <Pause className="w-4 h-4" /> : speechState === 'paused' ? <Play className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -605,7 +796,7 @@ const QuestionCard = React.memo(({
               <button 
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={handleStop}
-                className="p-1.5 rounded-lg border bg-red-50 border-red-200 text-red-500 hover:bg-red-100 transition-all flex items-center justify-center shadow-sm active:scale-90"
+                className="p-1.5 rounded-xl border bg-red-50 border-red-200 text-red-500 hover:bg-red-100 transition-all flex items-center justify-center shadow-sm active:scale-90"
                 title="Sesi kapat"
               >
                 <Square className="w-4 h-4" />
@@ -614,7 +805,7 @@ const QuestionCard = React.memo(({
             
             <button
               onClick={handleRateChange}
-              className="px-2 py-1 bg-neutral-50 border border-neutral-200 text-neutral-500 hover:text-neutral-700 rounded-lg text-[10px] font-bold transition-all shadow-sm active:scale-90"
+              className="px-2 py-1 bg-neutral-50 border border-neutral-200 text-neutral-500 hover:text-neutral-700 rounded-xl text-[10px] font-bold transition-all shadow-sm active:scale-90"
               title="Okuma Hızı"
             >
               {playbackRate}x
@@ -642,37 +833,179 @@ const QuestionCard = React.memo(({
           </div>
         </div>
 
-        {/* Core Markdown Body */}
-        <div className="prose prose-neutral max-w-none prose-p:leading-relaxed prose-p:text-neutral-800 prose-p:text-base md:prose-p:text-lg prose-strong:text-indigo-900 bg-neutral-50/50 p-6 md:p-8 rounded-[2rem] border border-neutral-100 shadow-inner">
+        {/* Prominent Slide Title Banner */}
+        {slideTitle && (
+          <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-900 text-white p-5 md:p-6 rounded-2xl md:rounded-3xl shadow-lg border border-indigo-500/30 relative overflow-hidden">
+            <div className="absolute top-0 right-0 w-48 h-48 bg-emerald-500/10 blur-3xl rounded-full pointer-events-none" />
+            <div className="relative z-10 flex items-start sm:items-center space-x-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0 shadow-inner">
+                <Presentation className="w-6 h-6 text-indigo-300" />
+              </div>
+              <div className="flex-1">
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-[9px] font-black uppercase tracking-widest text-indigo-300 bg-indigo-500/20 px-2 py-0.5 rounded-md border border-indigo-400/20">
+                    Slayt #{globalIdx + 1}
+                  </span>
+                  <span className="text-[9px] font-black uppercase tracking-widest text-emerald-300 bg-emerald-500/20 px-2 py-0.5 rounded-md border border-emerald-400/20">
+                    Akademik Konu Özeti
+                  </span>
+                </div>
+                <h2 className="text-base sm:text-lg md:text-xl font-black text-white leading-snug tracking-tight">
+                  {slideTitle}
+                </h2>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Nanobana 2 Concept Schematic Section (If generated) */}
+        {question.imageUrl && (
+          <div className="bg-gradient-to-br from-indigo-950/90 to-neutral-900 border-2 border-indigo-500/40 rounded-3xl p-4 md:p-6 text-white shadow-xl relative overflow-hidden">
+            <div className="flex items-center justify-between gap-3 mb-3 pb-2 border-b border-indigo-800/60">
+              <div className="flex items-center space-x-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
+                <span className="text-xs font-black text-amber-300 uppercase tracking-widest flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  Nanobana 2 Akademik Slayt Şeması & Zihin Haritası
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setZoomedImage(question.imageUrl!)}
+                  className="p-1.5 px-3 bg-white/10 hover:bg-white/20 text-white rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                  <span>Tam Ekran Büyüt</span>
+                </button>
+                {canEditQuestion && (
+                  <button
+                    type="button"
+                    onClick={handleGenerateNanobana}
+                    disabled={isGeneratingNanobana}
+                    className="p-1.5 px-2.5 bg-indigo-600/60 hover:bg-indigo-600 text-white rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                    title="Şemayı Yeniden Çiz"
+                  >
+                    {isGeneratingNanobana ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
+                    <span className="hidden sm:inline">Yenile</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            
+            <div 
+              onClick={() => setZoomedImage(question.imageUrl!)}
+              className="relative group cursor-pointer overflow-hidden rounded-2xl border border-indigo-700/50 bg-black/40 flex items-center justify-center max-h-[420px]"
+            >
+              <img 
+                src={question.imageUrl} 
+                alt={slideTitle || "Nanobana 2 Slayt Şeması"} 
+                className="w-full h-auto max-h-[420px] object-contain group-hover:scale-102 transition-transform duration-300"
+              />
+              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 text-white font-bold text-xs uppercase tracking-wider backdrop-blur-xs">
+                <ZoomIn className="w-5 h-5 text-amber-300" />
+                <span>Büyütmek İçin Dokunun</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Nanobana 2 Generation Prompt Box (If no image yet) */}
+        {!question.imageUrl && (
+          <div className="bg-gradient-to-r from-indigo-900/30 via-purple-900/20 to-neutral-900/40 border border-indigo-500/30 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5 text-indigo-300" />
+              </div>
+              <div>
+                <div className="text-xs font-black text-indigo-950">Nanobana 2 Akademik Slayt Çizimi</div>
+                <p className="text-[11px] text-neutral-600 mt-0.5">
+                  Bu konu özetini şematik bir infografik ve görsel slayt haritasına dönüştürebilirsiniz.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleGenerateNanobana}
+              disabled={isGeneratingNanobana || !hasAiAccess}
+              className={`w-full sm:w-auto px-4 py-2.5 rounded-xl font-black text-[11px] uppercase tracking-wider shadow-md flex items-center justify-center gap-2 transition-all active:scale-95 shrink-0 ${
+                hasAiAccess
+                  ? 'bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 hover:brightness-110 text-white cursor-pointer'
+                  : 'bg-neutral-200 text-neutral-500 cursor-not-allowed opacity-70'
+              }`}
+            >
+              {isGeneratingNanobana ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Şema Çiziliyor...</span>
+                </>
+              ) : (
+                <>
+                  <Palette className={`w-4 h-4 ${hasAiAccess ? 'text-purple-200' : 'text-neutral-500'}`} />
+                  <span>{hasAiAccess ? 'Nanobana ile Slayt Şeması Çiz' : 'Şema Çiz (Yönetici İzni Gerekli)'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* Core Markdown Body - BİLATERAL JUSTIFIED (Her İki Yana Yaslı) */}
+        <div className="prose prose-neutral max-w-none text-justify [text-align:justify] [text-justify:inter-word] hyphens-auto bg-neutral-50/70 p-6 md:p-8 rounded-[2rem] border border-neutral-200/80 shadow-inner">
           <ReactMarkdown 
             rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
             remarkPlugins={[remarkMath]}
-            components={safeMarkdownComponents}
+            components={slideMarkdownComponents}
           >
-            {formatExamText(question.text)}
+            {slideBody}
           </ReactMarkdown>
         </div>
 
-        {/* Tip/Insight Panel */}
+        {/* Tip/Insight Panel - BİLATERAL JUSTIFIED (Her İki Yana Yaslı) */}
         {question.explanation && (
           <div className="p-6 bg-gradient-to-br from-amber-50 to-orange-50/40 rounded-[2.5rem] border-2 border-amber-500/20 shadow-lg shadow-amber-500/5 relative overflow-hidden">
             <div className="absolute top-0 right-0 p-4 opacity-[0.04] scale-[2.5] rotate-12 pointer-events-none text-amber-500">
               <Sparkles className="w-16 h-16 animate-pulse" />
             </div>
             
-            <div className="flex items-center space-x-2 text-amber-1000/100 text-amber-700 font-black text-[10px] uppercase tracking-widest mb-3">
+            <div className="flex items-center space-x-2 text-amber-700 font-black text-[10px] uppercase tracking-widest mb-3">
               <Sparkles className="w-4 h-4 text-amber-500" />
               <span>SINAV İPUCU VE HAFIZA KODU</span>
             </div>
             
-            <div className="prose prose-amber max-w-none prose-p:text-sm md:prose-p:text-base prose-p:text-neutral-800 prose-p:leading-relaxed prose-p:font-bold prose-p:text-justify relative z-10">
+            <div className="prose prose-amber max-w-none prose-p:text-sm md:prose-p:text-base prose-p:text-neutral-800 prose-p:leading-relaxed prose-p:font-bold prose-p:text-justify [text-align:justify] [text-justify:inter-word] relative z-10 text-justify">
               <ReactMarkdown 
                 rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false }]]}
                 remarkPlugins={[remarkMath]}
-                components={safeMarkdownComponents}
+                components={slideMarkdownComponents}
               >
                 {question.explanation}
               </ReactMarkdown>
+            </div>
+          </div>
+        )}
+
+        {/* Fullscreen Lightbox Zoom Modal */}
+        {zoomedImage && (
+          <div 
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4"
+            onClick={() => setZoomedImage(null)}
+          >
+            <div className="relative max-w-5xl max-h-[90vh] flex flex-col items-center">
+              <button
+                type="button"
+                onClick={() => setZoomedImage(null)}
+                className="absolute -top-12 right-0 text-white hover:text-amber-400 p-2 rounded-full bg-white/10 hover:bg-white/20 transition-colors cursor-pointer"
+              >
+                <X className="w-6 h-6" />
+              </button>
+              <img 
+                src={zoomedImage} 
+                alt="Büyütülmüş Nanobana Şeması" 
+                className="max-w-full max-h-[85vh] object-contain rounded-2xl shadow-2xl border-2 border-indigo-500/50"
+              />
+              <div className="mt-3 text-xs font-bold text-neutral-300 text-center">
+                Kapatmak için görselin dışına veya çarpıya tıklayın
+              </div>
             </div>
           </div>
         )}
@@ -1070,7 +1403,7 @@ const QuestionCard = React.memo(({
   );
 });
 
-export default function TestPlayer({ questions, onClose, courseTitle, lessonTitle, testTitle, courseId, lessonId, testId, userProfile, onQuestionAdded, onQuestionUpdated, onQuestionDeleted, isBranchExam = false }: TestPlayerProps) {
+export default function TestPlayer({ questions, onClose, courseTitle, lessonTitle, testTitle, courseId, lessonId, testId, userProfile, hasAiAccess: propHasAiAccess, onQuestionAdded, onQuestionUpdated, onQuestionDeleted, isBranchExam = false }: TestPlayerProps) {
   const userId = userProfile?.uid;
   useSession(courseId, lessonId, `${testTitle || lessonTitle} (Test${testId ? ' - ' + testId : ''})`);
   const [isShrunk, setIsShrunk] = useState(false);
@@ -1215,7 +1548,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
     }
   };
 
-  const hasAiAccess = useMemo(() => userProfile?.role === 'admin' || userProfile?.hasAiAccess === true, [userProfile]);
+  const hasAiAccess = useMemo(() => propHasAiAccess !== undefined ? propHasAiAccess : (userProfile?.role === 'admin' || userProfile?.hasAiAccess === true), [propHasAiAccess, userProfile]);
   const hasLiveAudioAccess = useMemo(() => userProfile?.role === 'admin' || userProfile?.hasLiveAudioAccess === true, [userProfile]);
 
   // Virtual Greeting for AI Chat (Saves writes)
@@ -2053,14 +2386,16 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
             </div>
             <div>
               <h3 className="font-black text-base tracking-tight flex items-center gap-2">
-                <span>🎧 Bölüm {activeTab + 1} Yapay Zeka Podcasti</span>
+                <span>🎧 {isSummary ? 'Konu Anlatımı Yapay Zeka Podcasti' : `Bölüm ${activeTab + 1} Yapay Zeka Podcasti`}</span>
                 <span className="text-[10px] bg-purple-950 border border-purple-800/60 text-purple-300 px-2.5 py-0.5 rounded-full font-bold">SırçaLM</span>
                 {chapterPodcastExists && (
                   <span className="text-[9px] bg-emerald-950 border border-emerald-800/60 text-emerald-400 px-2.5 py-0.5 rounded-full font-black uppercase">HAZIR</span>
                 )}
               </h3>
               <p className="text-xs text-indigo-200/85 mt-1 leading-relaxed max-w-xl">
-                Bölüm {activeTab + 1} içindeki tüm soruları sesli bir tartışma programına dönüştürün! Deniz ve Mert Hoca tüm çeldiricileri ve doğru şıkkı, bir öğrenciye açıklar gibi konunun tam püf noktalarıyla seslendirir.
+                {isSummary 
+                  ? 'Konu anlatımındaki tüm maddeleri, sınavda çıkacak kritik noktaları ve hafıza kodlarını sesli bir radyo programına dönüştürün! Deniz ve Mert Hoca tüm püf noktalarını ve sınav sırlarını seslendirir.'
+                  : `Bölüm ${activeTab + 1} içindeki tüm soruları sesli bir tartışma programına dönüştürün! Deniz ve Mert Hoca tüm çeldiricileri ve doğru şıkkı, bir öğrenciye açıklar gibi konunun tam püf noktalarıyla seslendirir.`}
               </p>
               {userProfile?.role === 'admin' && (
                 <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -2107,7 +2442,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
             ) : chapterPodcastExists ? (
               <>
                 <Volume2 className="w-4 h-4 text-emerald-200 animate-pulse" />
-                <span>Bölüm Podcasti Oynat</span>
+                <span>{isSummary ? 'Konu Podcasti Oynat' : 'Bölüm Podcasti Oynat'}</span>
               </>
             ) : (!isAdmin && !chapterPodcastExists) ? (
               <>
@@ -2117,7 +2452,7 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
             ) : (
               <>
                 <Sparkles className="w-4 h-4 text-indigo-600" />
-                <span>Bölüm Podcasti Başlat</span>
+                <span>{isSummary ? 'Konu Podcasti Başlat' : 'Bölüm Podcasti Başlat'}</span>
               </>
             )}
           </button>
@@ -2282,10 +2617,17 @@ export default function TestPlayer({ questions, onClose, courseTitle, lessonTitl
           onStopQuestionPodcast={stopPodcastAudio}
           userProfile={userProfile}
           isBranchExam={isBranchExam}
+          isDrawingMode={isDrawingMode}
+          onToggleDrawingMode={() => setIsDrawingMode(!isDrawingMode)}
+          courseTitle={courseTitle}
+          lessonTitle={lessonTitle}
+          courseId={courseId}
+          lessonId={lessonId}
+          onQuestionUpdated={onQuestionUpdated}
         />
       </div>
     );
-  }, [viewMode, showWrongOnly, questionToIndexMap, activeTab, questionsPerTab, answers, showResult, showAllAnswers, theme, onSelectOption, onResetAnswer, onAskSirca, hasAiAccess, hasLiveAudioAccess, showAIContent, selectedModelId, UPLOADER_MODELS, memoizedCleanText, memoizedCleanOptionText, canEditQuestion, activePodcastId, isPodcastPlaying, isPodcastGenerating, handlePlayQuestionPodcast, stopPodcastAudio, userProfile, isBranchExam]);
+  }, [viewMode, showWrongOnly, questionToIndexMap, activeTab, questionsPerTab, answers, showResult, showAllAnswers, theme, onSelectOption, onResetAnswer, onAskSirca, hasAiAccess, hasLiveAudioAccess, showAIContent, selectedModelId, UPLOADER_MODELS, memoizedCleanText, memoizedCleanOptionText, canEditQuestion, activePodcastId, isPodcastPlaying, isPodcastGenerating, handlePlayQuestionPodcast, stopPodcastAudio, userProfile, isBranchExam, isDrawingMode, courseTitle, lessonTitle, courseId, lessonId, onQuestionUpdated]);
 
   // Theme selection logic now handled via setThemeById in ThemeContext
 

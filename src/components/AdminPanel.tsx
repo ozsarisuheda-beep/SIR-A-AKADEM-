@@ -1874,7 +1874,7 @@ export default function AdminPanel() {
 
     const fetchData = async () => {
       try {
-        const vocabSnap = await getDocs(query(collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'vocabulary'), limit(100)));
+        const vocabSnap = await getDocs(query(collection(db, 'courses', selectedCourse.id, 'lessons', selectedLesson.id, 'vocabulary'), limit(5000)));
         setVocabulary(vocabSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as any)).sort((a, b) => (a.order || 0) - (b.order || 0)));
         setQuestions([]);
       } catch (error) {

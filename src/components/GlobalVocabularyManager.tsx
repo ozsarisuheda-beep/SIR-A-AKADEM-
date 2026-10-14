@@ -71,10 +71,11 @@ export default function GlobalVocabularyManager({ courses, lessons }: GlobalVoca
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    let q = query(collection(db, 'global_vocabulary'), orderBy('order', 'asc'), limit(1000));
+    let q = query(collection(db, 'global_vocabulary'), limit(10000));
     
     const unsubscribe = onSnapshot(q, (snapshot) => {
       let data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as GlobalVocabulary));
+      data.sort((a, b) => (typeof a.order === 'number' ? a.order : 999999) - (typeof b.order === 'number' ? b.order : 999999));
       setVocabulary(data);
       setIsLoading(false);
     }, (error) => {

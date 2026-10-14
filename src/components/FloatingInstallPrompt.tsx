@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Download, X, Sparkles, Smartphone, ShieldCheck, CheckCircle2 } from 'lucide-react';
-import { triggerDirectInstall, getActivePromptEvent } from '../lib/force-install';
+import { triggerDirectInstall, getActivePromptEvent, getBrowserContext } from '../lib/force-install';
 
 interface FloatingInstallPromptProps {
   onInstalled?: () => void;
@@ -18,6 +18,8 @@ export const FloatingInstallPrompt: React.FC<FloatingInstallPromptProps> = ({ on
       return false;
     }
   });
+
+  const context = typeof window !== 'undefined' ? getBrowserContext() : { isIos: false, isIosChrome: false };
 
   const checkAndSetPrompt = useCallback((prompt: any) => {
     if (!prompt) return;
@@ -37,6 +39,12 @@ export const FloatingInstallPrompt: React.FC<FloatingInstallPromptProps> = ({ on
     setIsStandalone(standaloneMode);
     if (standaloneMode) {
       setIsVisible(false);
+      return;
+    }
+
+    // On iOS Safari / iOS Chrome, show floating install prompt if not standalone and not dismissed
+    if (context.isIos && !isDismissed) {
+      setIsVisible(true);
       return;
     }
 
@@ -84,10 +92,16 @@ export const FloatingInstallPrompt: React.FC<FloatingInstallPromptProps> = ({ on
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
-  }, [checkAndSetPrompt, onInstalled]);
+  }, [checkAndSetPrompt, onInstalled, isDismissed, context.isIos]);
 
   // Manuel native kurulum penceresini çağıran fonksiyon
   const handleManualInstallClick = async () => {
+    if (context.isIos) {
+      // iPhone / iPad: Apple doesn't have prompt(), trigger clear visual modal guide immediately
+      window.dispatchEvent(new CustomEvent('open-pwa-install-modal'));
+      return;
+    }
+
     setIsInstalling(true);
     try {
       const success = await triggerDirectInstall(
@@ -99,8 +113,8 @@ export const FloatingInstallPrompt: React.FC<FloatingInstallPromptProps> = ({ on
           console.log('[FloatingInstallPrompt] Kullanıcı kurulumu kapattı.');
         },
         () => {
-          // Event hazır değilse veya tarayıcı engelliyorsa fallback modal aç
-          window.dispatchEvent(new CustomEvent('open-pwa-debug'));
+          // Event hazır değilse veya tarayıcı engelliyorsa kurulum rehberi modalını aç
+          window.dispatchEvent(new CustomEvent('open-pwa-install-modal'));
         }
       );
       if (success) {
@@ -168,7 +182,7 @@ export const FloatingInstallPrompt: React.FC<FloatingInstallPromptProps> = ({ on
                 SIRÇA AKADEMİ
               </h4>
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                <Sparkles className="w-2.5 h-2.5 fill-amber-300" /> WebAPK
+                <Sparkles className="w-2.5 h-2.5 fill-amber-300" /> {context.isIos ? 'PWA / Mobil' : 'WebAPK'}
               </span>
             </div>
             <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">
@@ -181,7 +195,7 @@ export const FloatingInstallPrompt: React.FC<FloatingInstallPromptProps> = ({ on
         <div className="mt-3.5 pt-3 border-t border-slate-800/80 flex items-center justify-between gap-3">
           <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-medium">
             <Smartphone className="w-3.5 h-3.5 text-amber-400" />
-            <span>Doğrudan Cihaza Kurulum</span>
+            <span>{context.isIos ? 'iPhone / Safari Kurulum' : 'Doğrudan Cihaza Kurulum'}</span>
           </div>
 
           <button
@@ -197,7 +211,7 @@ export const FloatingInstallPrompt: React.FC<FloatingInstallPromptProps> = ({ on
             ) : (
               <>
                 <Download className="w-3.5 h-3.5 stroke-[2.5]" />
-                <span>ŞİMDİ KUR (YÜKLE)</span>
+                <span>{context.isIos ? 'UYGULAMAYI YÜKLE' : 'ŞİMDİ KUR (YÜKLE)'}</span>
               </>
             )}
           </button>

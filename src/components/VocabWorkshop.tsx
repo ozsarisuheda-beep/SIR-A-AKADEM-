@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
+import { collection, collectionGroup, addDoc, deleteDoc, doc, updateDoc, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
 import { 
   Sparkles, 
   Gamepad2, 
@@ -23,7 +23,20 @@ import {
   CheckCircle,
   Clock,
   ArrowLeft,
-  Loader2
+  Loader2,
+  ArrowUpDown,
+  Shuffle,
+  Trophy,
+  Flame,
+  FolderPlus,
+  Folder,
+  Copy,
+  CheckCheck,
+  CheckSquare,
+  Square,
+  Play,
+  Zap,
+  Target
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -112,15 +125,58 @@ export function parseExample(exampleStr?: string): ParsedExample {
 
 export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProps) {
   const [activeTab, setActiveTab] = useState<'words' | 'games'>('words');
-  const [globalWords, setGlobalWords] = useState<WordItem[]>([]);
-  const [personalWords, setPersonalWords] = useState<WordItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const cacheKeySuffix = userProfile?.uid || 'guest';
+  
+  // High-speed Instant Caching: load cached words instantly in 0ms!
+  const [globalWords, setGlobalWords] = useState<WordItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('sirca_vocab_global_cache');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [lessonWords, setLessonWords] = useState<WordItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('sirca_vocab_lesson_cache');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [personalWords, setPersonalWords] = useState<WordItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(`sirca_vocab_personal_cache_${cacheKeySuffix}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isLoading, setIsLoading] = useState(() => {
+    try {
+      const hasPersonal = localStorage.getItem(`sirca_vocab_personal_cache_${cacheKeySuffix}`);
+      const hasGlobal = localStorage.getItem('sirca_vocab_global_cache');
+      const hasLesson = localStorage.getItem('sirca_vocab_lesson_cache');
+      return !(hasPersonal || hasGlobal || hasLesson);
+    } catch {
+      return true;
+    }
+  });
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [wordTypeFilter, setWordTypeFilter] = useState<'all' | 'global' | 'personal'>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'alphabetical' | 'alphabetical-desc'>('newest');
   
   // Notebook states
-  const [notebooks, setNotebooks] = useState<PersonalNotebook[]>([]);
+  const [notebooks, setNotebooks] = useState<PersonalNotebook[]>(() => {
+    try {
+      const saved = localStorage.getItem(`sirca_vocab_notebooks_cache_${cacheKeySuffix}`);
+      return saved ? JSON.parse(saved) : [{ id: 'default', name: 'Genel Defter' }];
+    } catch {
+      return [{ id: 'default', name: 'Genel Defter' }];
+    }
+  });
   const [selectedNotebook, setSelectedNotebook] = useState<PersonalNotebook | null>(null);
   const [showAddNotebookModal, setShowAddNotebookModal] = useState(false);
   const [newNotebookName, setNewNotebookName] = useState('');
@@ -132,8 +188,18 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
   const [addStatus, setAddStatus] = useState<{ type: 'success' | 'error' | null; message: string }>({ type: null, message: '' });
   const [dictionaryData, setDictionaryData] = useState<any>(null);
 
+  // Word editing state
+  const [editingWord, setEditingWord] = useState<WordItem | null>(null);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editStatus, setEditStatus] = useState<{ type: 'success' | 'error' | null; message: string }>({ type: null, message: '' });
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [isTranslatingEdit, setIsTranslatingEdit] = useState(false);
+  const [copiedWordId, setCopiedWordId] = useState<string | null>(null);
+
   // Game states
   const [activeGame, setActiveGame] = useState<'flashcards' | 'matching' | 'quiz' | null>(null);
+  const [quizFinished, setQuizFinished] = useState(false);
+  const [mismatchedIds, setMismatchedIds] = useState<string[]>([]);
   
   // Translation & Grammar classification states
   const [isTranslatingWord, setIsTranslatingWord] = useState(false);
@@ -307,11 +373,16 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     // 2. Fetch Translation of that English sentence using Translate API (GTX)
     let trExample = '';
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2000);
       const transUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=tr&dt=t&q=${encodeURIComponent(enExample)}`;
-      const res = await fetch(transUrl);
-      const data = await res.json();
-      if (data && data[0]) {
-        trExample = data[0].map((s: any) => s[0] || '').join('').trim();
+      const res = await fetch(transUrl, { signal: controller.signal }).catch(() => null);
+      clearTimeout(timeoutId);
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data && data[0]) {
+          trExample = data[0].map((s: any) => s[0] || '').join('').trim();
+        }
       }
     } catch (e) {
       console.error("Error translating example:", e);
@@ -385,8 +456,13 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     try {
       const cleanWord = englishWord.trim().toLowerCase().replace(/^(to\s+)/i, '');
       if (cleanWord.split(/\s+/).length <= 2) {
-        const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`);
-        if (res.ok) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 2000);
+        const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`, {
+          signal: controller.signal
+        }).catch(() => null);
+        clearTimeout(timeoutId);
+        if (res && res.ok) {
           const arr = await res.json();
           if (Array.isArray(arr) && arr[0]) {
             let foundExample = '';
@@ -620,6 +696,7 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
   // Flashcards state
   const [flashcardIndex, setFlashcardIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
+  const [activeFlashcardWords, setActiveFlashcardWords] = useState<WordItem[]>([]);
 
   // Matching game state
   const [matchingCards, setMatchingCards] = useState<any[]>([]);
@@ -627,6 +704,7 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
   const [matchedIds, setMatchedIds] = useState<string[]>([]);
   const [matchingMoves, setMatchingMoves] = useState(0);
   const [matchingTime, setMatchingTime] = useState(0);
+  const [matchingPoints, setMatchingPoints] = useState(0);
   const [isTimerActive, setIsTimerActive] = useState(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -635,34 +713,77 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
   const [currentQuizIndex, setCurrentQuizIndex] = useState(0);
   const [selectedQuizAnswer, setSelectedQuizAnswer] = useState<number | null>(null);
   const [isAnswerRevealed, setIsAnswerRevealed] = useState(false);
-  const [quizScore, setQuizScore] = useState({ correct: 0, wrong: 0 });
+  const [quizScore, setQuizScore] = useState({ correct: 0, wrong: 0, points: 0, streak: 0, maxStreak: 0 });
+
+  // Custom word selection & mobile pagination states
+  const [selectedWordIds, setSelectedWordIds] = useState<Set<string>>(new Set());
+  const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(40);
+  const [gameSourceTitle, setGameSourceTitle] = useState('');
+
+  const toggleWordSelection = (id: string) => {
+    setSelectedWordIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
 
   const textCategories = ["Fiil", "İsim", "Sıfat", "Zarf", "Phrasal Verb", "Cümle", "Sıfat Tamlaması", "İsim Tamlaması", "Kelime", "Diğer"];
 
-  // Fetch words
+  // Fetch words with high-speed caching & sync (full bank, no truncation)
   useEffect(() => {
-    setIsLoading(true);
-    
-    // 1. Fetch Global Vocabulary
-    const qGlobal = query(collection(db, 'global_vocabulary'), limit(150));
+    // 1. Fetch Global Vocabulary (up to 10,000 words maximum allowed by Firestore)
+    const qGlobal = query(collection(db, 'global_vocabulary'), limit(10000));
     const unsubGlobal = onSnapshot(qGlobal, (snapshot) => {
       const words = snapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data()
       } as WordItem));
       setGlobalWords(words);
+      try {
+        localStorage.setItem('sirca_vocab_global_cache', JSON.stringify(words));
+      } catch (e) {}
       setIsLoading(false);
     }, (error) => {
       console.error("Global Vocabulary load error:", error);
       setIsLoading(false);
     });
 
-    // 2. Fetch Personal Vocabulary (if logged in)
+    // 2. Fetch Course & Lesson Vocabulary across all lessons (collectionGroup)
+    let unsubLesson = () => {};
+    try {
+      const qLesson = query(collectionGroup(db, 'vocabulary'), limit(10000));
+      unsubLesson = onSnapshot(qLesson, (snapshot) => {
+        const lWords = snapshot.docs.map(doc => {
+          const data = doc.data();
+          return {
+            id: doc.id,
+            ...data,
+            isPersonal: false
+          } as WordItem;
+        });
+        setLessonWords(lWords);
+        try {
+          localStorage.setItem('sirca_vocab_lesson_cache', JSON.stringify(lWords));
+        } catch (e) {}
+      }, (error) => {
+        console.warn("Lesson vocabulary load error (collectionGroup):", error);
+      });
+    } catch (e) {
+      console.warn("collectionGroup setup error:", e);
+    }
+
+    // 3. Fetch Personal Vocabulary (if logged in)
     let unsubPersonal = () => {};
     let unsubNotebooks = () => {};
 
     if (userProfile?.uid) {
-      const qPersonal = query(collection(db, 'users', userProfile.uid, 'personal_vocabulary'), limit(200));
+      const qPersonal = query(collection(db, 'users', userProfile.uid, 'personal_vocabulary'), limit(5000));
       unsubPersonal = onSnapshot(qPersonal, (snapshot) => {
         const pWords = snapshot.docs.map(doc => {
           const data = doc.data();
@@ -675,8 +796,13 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
           } as WordItem;
         });
         setPersonalWords(pWords);
+        try {
+          localStorage.setItem(`sirca_vocab_personal_cache_${userProfile.uid}`, JSON.stringify(pWords));
+        } catch (e) {}
+        setIsLoading(false);
       }, (error) => {
         console.error("Personal Vocabulary load error:", error);
+        setIsLoading(false);
       });
 
       const qNotebooks = query(collection(db, 'users', userProfile.uid, 'personal_notebooks'), orderBy('createdAt', 'desc'));
@@ -689,59 +815,89 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
         const hasDefault = fetched.some(f => f.id === 'default' || f.name.toLowerCase() === 'genel defter');
         const list = hasDefault ? fetched : [{ id: 'default', name: 'Genel Defter', createdAt: '' }, ...fetched];
         setNotebooks(list);
+        try {
+          localStorage.setItem(`sirca_vocab_notebooks_cache_${userProfile.uid}`, JSON.stringify(list));
+        } catch (e) {}
       }, (error) => {
         console.error("Personal Notebooks load error:", error);
         setNotebooks([{ id: 'default', name: 'Genel Defter' }]);
       });
     } else {
       setNotebooks([{ id: 'default', name: 'Genel Defter' }]);
+      setIsLoading(false);
     }
 
     return () => {
       unsubGlobal();
+      unsubLesson();
       unsubPersonal();
       unsubNotebooks();
     };
-  }, [userProfile]);
+  }, [userProfile?.uid]);
 
   // Get active word list (notebook specific or all)
-  const getActiveWords = () => {
+  const mergedWords = useMemo(() => {
+    let pool: WordItem[];
     if (selectedNotebook) {
-      return personalWords.filter(docSnap => (docSnap.notebookId || 'default') === selectedNotebook.id);
-    }
-    return [...personalWords, ...globalWords];
-  };
-
-  const activeWordsPool = getActiveWords();
-
-  // Remove duplicates by Word (case-insensitive)
-  const uniqueWordsMap = new Map<string, WordItem>();
-  activeWordsPool.forEach(w => {
-    const key = w.word.trim().toLowerCase();
-    if (!uniqueWordsMap.has(key)) {
-      uniqueWordsMap.set(key, w);
-    }
-  });
-  const mergedWords = Array.from(uniqueWordsMap.values());
-
-  // Filters
-  const filteredWords = mergedWords.filter(item => {
-    const matchesSearch = item.word.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                          item.translation.toLowerCase().includes(searchQuery.toLowerCase());
-    
-    const matchesCat = selectedCategory === 'all' || item.category === selectedCategory;
-    
-    let matchesType = true;
-    if (!selectedNotebook) {
-      if (wordTypeFilter === 'global') matchesType = !item.isPersonal;
-      if (wordTypeFilter === 'personal') matchesType = !!item.isPersonal;
+      pool = personalWords.filter(docSnap => (docSnap.notebookId || 'default') === selectedNotebook.id);
+    } else {
+      pool = [...personalWords, ...globalWords, ...lessonWords];
     }
 
-    return matchesSearch && matchesCat && matchesType;
-  });
+    // Deduplicate: merge words that have identical word AND translation
+    // Preserves polysemous entries with distinct translations and extracts fallback fields
+    const uniqueMap = new Map<string, WordItem>();
+    pool.forEach(w => {
+      const rawWord = ((w.word || (w as any).term || (w as any).title || (w as any).english || '') as string).trim();
+      const rawTr = ((w.translation || (w as any).turkish || (w as any).meaning || (w as any).definition || '') as string).trim();
+      if (!rawWord) return;
+      const key = `${rawWord.toLowerCase()}:::${rawTr.toLowerCase()}`;
+      if (!uniqueMap.has(key)) {
+        uniqueMap.set(key, {
+          ...w,
+          word: rawWord,
+          translation: rawTr,
+          category: (w.category || (w as any).type || 'Kelime').trim(),
+          example: (w.example || (w as any).sentence || '').trim()
+        });
+      }
+    });
+    return Array.from(uniqueMap.values());
+  }, [selectedNotebook, personalWords, globalWords, lessonWords]);
+
+  // High-performance memoized filters & sorting
+  const filteredWords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const result = mergedWords.filter(item => {
+      const matchesSearch = !q || 
+        item.word.toLowerCase().includes(q) || 
+        item.translation.toLowerCase().includes(q) ||
+        (item.example && item.example.toLowerCase().includes(q));
+      
+      const matchesCat = selectedCategory === 'all' || item.category === selectedCategory;
+      
+      let matchesType = true;
+      if (!selectedNotebook) {
+        if (wordTypeFilter === 'global') matchesType = !item.isPersonal;
+        if (wordTypeFilter === 'personal') matchesType = !!item.isPersonal;
+      }
+
+      return matchesSearch && matchesCat && matchesType;
+    });
+
+    if (sortBy === 'alphabetical') {
+      result.sort((a, b) => a.word.localeCompare(b.word));
+    } else if (sortBy === 'alphabetical-desc') {
+      result.sort((a, b) => b.word.localeCompare(a.word));
+    }
+
+    return result;
+  }, [mergedWords, searchQuery, selectedCategory, wordTypeFilter, selectedNotebook, sortBy]);
 
   // Unique categories list from words
-  const categoriesPresent = Array.from(new Set(mergedWords.map(w => w.category).filter(Boolean))) as string[];
+  const categoriesPresent = useMemo(() => {
+    return Array.from(new Set(mergedWords.map(w => w.category).filter(Boolean))) as string[];
+  }, [mergedWords]);
 
   // Speak Word via Web Speech API
   const speakWord = (text: string) => {
@@ -757,13 +913,10 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
   // Handle Add custom word
   const handleAddWord = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newWord.word.trim() || !newWord.translation.trim()) {
+    const wordClean = newWord.word.trim();
+    const transClean = newWord.translation.trim();
+    if (!wordClean || !transClean) {
       setAddStatus({ type: 'error', message: 'Lütfen kelime ve Türkçe anlam alanlarını doldurun.' });
-      return;
-    }
-
-    if (!userProfile?.uid) {
-      setAddStatus({ type: 'error', message: 'Oturum açmanız gerekiyor.' });
       return;
     }
 
@@ -773,57 +926,85 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
       const targetNotebookName = targetNotebook ? targetNotebook.name : 'Genel Defter';
 
       const data = {
-        word: newWord.word.trim(),
-        translation: newWord.translation.trim(),
-        category: newWord.category,
+        word: wordClean,
+        translation: transClean,
+        category: newWord.category || 'Kelime',
         example: newWord.example.trim(),
         createdAt: new Date().toISOString(),
-        createdBy: userProfile.uid,
+        createdBy: userProfile?.uid || 'guest',
         notebookId: targetNotebookId,
-        notebookName: targetNotebookName
+        notebookName: targetNotebookName,
+        isPersonal: true
       };
 
-      await addDoc(collection(db, 'users', userProfile.uid, 'personal_vocabulary'), data);
+      if (userProfile?.uid) {
+        const docRef = await addDoc(collection(db, 'users', userProfile.uid, 'personal_vocabulary'), data);
+        const newItem: WordItem = { id: docRef.id, ...data };
+        setPersonalWords(prev => [newItem, ...prev.filter(p => p.id !== docRef.id)]);
+      } else {
+        const guestId = `guest_w_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+        const newItem: WordItem = { id: guestId, ...data };
+        setPersonalWords(prev => {
+          const updated = [newItem, ...prev];
+          try {
+            localStorage.setItem('sirca_vocab_personal_cache_guest', JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+      }
       
       setAddStatus({ type: 'success', message: 'Kelimeniz başarıyla atölyenize eklendi!' });
       setNewWord({ word: '', translation: '', category: 'Kelime', example: '', notebookId: selectedNotebook ? selectedNotebook.id : 'default' });
       setTimeout(() => {
         setShowAddModal(false);
         setAddStatus({ type: null, message: '' });
-      }, 1000);
+      }, 900);
     } catch (err: any) {
       console.error(err);
-      setAddStatus({ type: 'error', message: 'Kayıt sırasında bir teknik hata oluştu.' });
+      setAddStatus({ type: 'error', message: 'Kayıt sırasında bir hata oluştu: ' + (err.message || '') });
     }
   };
 
   // Handle Add personal notebook
   const handleAddNotebook = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newNotebookName.trim()) {
+    const nameClean = newNotebookName.trim();
+    if (!nameClean) {
       setNotebookAddStatus({ type: 'error', message: 'Lütfen bir defter adı girin.' });
       return;
     }
-    if (!userProfile?.uid) {
-      setNotebookAddStatus({ type: 'error', message: 'Oturum açmanız gerekiyor.' });
-      return;
-    }
+    
     try {
       const data = {
-        name: newNotebookName.trim(),
+        name: nameClean,
         createdAt: new Date().toISOString()
       };
-      await addDoc(collection(db, 'users', userProfile.uid, 'personal_notebooks'), data);
+
+      if (userProfile?.uid) {
+        const docRef = await addDoc(collection(db, 'users', userProfile.uid, 'personal_notebooks'), data);
+        const newBook: PersonalNotebook = { id: docRef.id, ...data };
+        setNotebooks(prev => [...prev, newBook]);
+      } else {
+        const guestBookId = `guest_nb_${Date.now()}`;
+        const newBook: PersonalNotebook = { id: guestBookId, ...data };
+        setNotebooks(prev => {
+          const updated = [...prev, newBook];
+          try {
+            localStorage.setItem('sirca_vocab_notebooks_cache_guest', JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+      }
       
       setNotebookAddStatus({ type: 'success', message: 'Defteriniz başarıyla oluşturuldu!' });
       setNewNotebookName('');
       setTimeout(() => {
         setShowAddNotebookModal(false);
         setNotebookAddStatus({ type: null, message: '' });
-      }, 1000);
+      }, 900);
     } catch (err: any) {
       console.error(err);
-      setNotebookAddStatus({ type: 'error', message: 'Kayıt sırasında teknik hata oluştu.' });
+      setNotebookAddStatus({ type: 'error', message: 'Kayıt sırasında teknik hata oluştu: ' + (err.message || '') });
     }
   };
 
@@ -837,23 +1018,42 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     if (!confirm(`"${bookName}" defterini silmek istediğinize emin misiniz? Defter silindiğinde içerisindeki kelimeler silinmez, "Genel Defter"e taşınır.`)) return;
 
     try {
-      const { writeBatch, getDocs, where } = await import('firebase/firestore');
-      const batch = writeBatch(db);
-      
-      const qWords = query(
-        collection(db, 'users', userProfile.uid, 'personal_vocabulary'), 
-        where('notebookId', '==', bookId)
-      );
-      const docsSnap = await getDocs(qWords);
-      docsSnap.docs.forEach(docSnap => {
-        batch.update(docSnap.ref, {
-          notebookId: 'default',
-          notebookName: 'Genel Defter'
+      if (userProfile?.uid && !bookId.startsWith('guest_')) {
+        const { writeBatch, getDocs, where } = await import('firebase/firestore');
+        const batch = writeBatch(db);
+        
+        const qWords = query(
+          collection(db, 'users', userProfile.uid, 'personal_vocabulary'), 
+          where('notebookId', '==', bookId)
+        );
+        const docsSnap = await getDocs(qWords);
+        docsSnap.docs.forEach(docSnap => {
+          batch.update(docSnap.ref, {
+            notebookId: 'default',
+            notebookName: 'Genel Defter'
+          });
         });
-      });
-      await batch.commit();
+        await batch.commit();
 
-      await deleteDoc(doc(db, 'users', userProfile.uid, 'personal_notebooks', bookId));
+        await deleteDoc(doc(db, 'users', userProfile.uid, 'personal_notebooks', bookId));
+      } else {
+        // Guest mode notebook deletion
+        setPersonalWords(prev => {
+          const updated = prev.map(w => w.notebookId === bookId ? { ...w, notebookId: 'default', notebookName: 'Genel Defter' } : w);
+          try {
+            localStorage.setItem('sirca_vocab_personal_cache_guest', JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+        setNotebooks(prev => {
+          const updated = prev.filter(b => b.id !== bookId);
+          try {
+            localStorage.setItem('sirca_vocab_notebooks_cache_guest', JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+      }
+
       if (selectedNotebook?.id === bookId) {
         setSelectedNotebook(null);
       }
@@ -874,26 +1074,42 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     if (!newName || !newName.trim() || newName.trim() === currentName) return;
 
     try {
-      const { doc, updateDoc, writeBatch, getDocs, where } = await import('firebase/firestore');
-      
-      // Update notebook name
-      await updateDoc(doc(db, 'users', userProfile.uid, 'personal_notebooks', bookId), {
-        name: newName.trim()
-      });
-
-      // Update names of all words in this notebook in Firestore
-      const batch = writeBatch(db);
-      const qWords = query(
-        collection(db, 'users', userProfile.uid, 'personal_vocabulary'),
-        where('notebookId', '==', bookId)
-      );
-      const docsSnap = await getDocs(qWords);
-      docsSnap.docs.forEach(docSnap => {
-        batch.update(docSnap.ref, {
-          notebookName: newName.trim()
+      if (userProfile?.uid && !bookId.startsWith('guest_')) {
+        const { doc, updateDoc, writeBatch, getDocs, where } = await import('firebase/firestore');
+        
+        await updateDoc(doc(db, 'users', userProfile.uid, 'personal_notebooks', bookId), {
+          name: newName.trim()
         });
-      });
-      await batch.commit();
+
+        const batch = writeBatch(db);
+        const qWords = query(
+          collection(db, 'users', userProfile.uid, 'personal_vocabulary'),
+          where('notebookId', '==', bookId)
+        );
+        const docsSnap = await getDocs(qWords);
+        docsSnap.docs.forEach(docSnap => {
+          batch.update(docSnap.ref, {
+            notebookName: newName.trim()
+          });
+        });
+        await batch.commit();
+      } else {
+        // Guest mode rename
+        setNotebooks(prev => {
+          const updated = prev.map(b => b.id === bookId ? { ...b, name: newName.trim() } : b);
+          try {
+            localStorage.setItem('sirca_vocab_notebooks_cache_guest', JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+        setPersonalWords(prev => {
+          const updated = prev.map(w => w.notebookId === bookId ? { ...w, notebookName: newName.trim() } : w);
+          try {
+            localStorage.setItem('sirca_vocab_personal_cache_guest', JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+      }
 
       if (selectedNotebook?.id === bookId) {
         setSelectedNotebook(prev => prev ? { ...prev, name: newName.trim() } : null);
@@ -904,29 +1120,198 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     }
   };
 
-  // Delete dynamic word
-  const handleDeletePersonalWord = async (id: string) => {
-    if (!confirm('Bu kelimeyi atölyenizden tamamen silmek istediğinize emin misiniz?')) return;
+  // Start editing word
+  const handleStartEdit = (item: WordItem) => {
+    setEditingWord({
+      ...item,
+      notebookId: item.notebookId || 'default'
+    });
+    setShowEditModal(true);
+    setEditStatus({ type: null, message: '' });
+  };
+
+  // Auto-translate inside Edit Modal
+  const handleTranslateEditingWord = async () => {
+    if (!editingWord || !editingWord.word.trim()) return;
+    setIsTranslatingEdit(true);
     try {
-      await deleteDoc(doc(db, 'users', userProfile.uid, 'personal_vocabulary', id));
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=tr&dt=t&q=${encodeURIComponent(editingWord.word.trim())}`;
+      const response = await fetch(url);
+      const data = await response.json();
+      if (data && data[0]) {
+        const detected = (data[2] || 'en').toLowerCase();
+        let translationText = data[0].map((s: any) => s[0] || '').join('').replace(/<\/?[^>]+(>|$)/g, "").trim();
+        const detectedCat = detectGrammarCategory(editingWord.word.trim(), translationText, detected);
+        setEditingWord(prev => prev ? {
+          ...prev,
+          translation: translationText,
+          category: textCategories.includes(detectedCat) ? detectedCat : prev.category
+        } : null);
+      }
+    } catch (e) {
+      console.error("Translate edit error:", e);
+    } finally {
+      setIsTranslatingEdit(false);
+    }
+  };
+
+  // Copy word and translation to clipboard with visual feedback
+  const handleCopyWord = (e: React.MouseEvent, item: WordItem) => {
+    e.stopPropagation();
+    const textToCopy = `${item.word} - ${item.translation}${item.example ? ` (${item.example})` : ''}`;
+    navigator.clipboard.writeText(textToCopy);
+    setCopiedWordId(item.id);
+    setTimeout(() => {
+      setCopiedWordId(prev => (prev === item.id ? null : prev));
+    }, 1500);
+  };
+
+  // Save edited word to Firestore
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingWord || !editingWord.word.trim() || !editingWord.translation.trim()) {
+      setEditStatus({ type: 'error', message: 'Lütfen kelime ve Türkçe anlam alanlarını doldurun.' });
+      return;
+    }
+    if (!userProfile?.uid) {
+      setEditStatus({ type: 'error', message: 'Oturum açmanız gerekiyor.' });
+      return;
+    }
+
+    setIsSavingEdit(true);
+    try {
+      const targetNotebookId = editingWord.notebookId || 'default';
+      const targetNotebook = notebooks.find(b => b.id === targetNotebookId);
+      const targetNotebookName = targetNotebook ? targetNotebook.name : 'Genel Defter';
+
+      if (editingWord.isPersonal) {
+        if (userProfile?.uid && !editingWord.id.startsWith('guest_')) {
+          await updateDoc(doc(db, 'users', userProfile.uid, 'personal_vocabulary', editingWord.id), {
+            word: editingWord.word.trim(),
+            translation: editingWord.translation.trim(),
+            category: editingWord.category || 'Kelime',
+            example: (editingWord.example || '').trim(),
+            notebookId: targetNotebookId,
+            notebookName: targetNotebookName,
+            updatedAt: new Date().toISOString()
+          });
+        } else {
+          // Guest update
+          setPersonalWords(prev => {
+            const updated = prev.map(w => w.id === editingWord.id ? {
+              ...w,
+              word: editingWord.word.trim(),
+              translation: editingWord.translation.trim(),
+              category: editingWord.category || 'Kelime',
+              example: (editingWord.example || '').trim(),
+              notebookId: targetNotebookId,
+              notebookName: targetNotebookName,
+              updatedAt: new Date().toISOString()
+            } : w);
+            try {
+              localStorage.setItem('sirca_vocab_personal_cache_guest', JSON.stringify(updated));
+            } catch (e) {}
+            return updated;
+          });
+        }
+      } else if (userProfile?.role === 'admin') {
+        await updateDoc(doc(db, 'global_vocabulary', editingWord.id), {
+          word: editingWord.word.trim(),
+          translation: editingWord.translation.trim(),
+          category: editingWord.category || 'Kelime',
+          example: (editingWord.example || '').trim(),
+          updatedAt: new Date().toISOString()
+        });
+      }
+
+      setEditStatus({ type: 'success', message: 'Kelime başarıyla güncellendi!' });
+      setTimeout(() => {
+        setShowEditModal(false);
+        setEditingWord(null);
+        setEditStatus({ type: null, message: '' });
+      }, 700);
+    } catch (err: any) {
+      console.error("Save edit error:", err);
+      setEditStatus({ type: 'error', message: 'Güncelleme hatası: ' + (err.message || '') });
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  // Delete word (personal or admin global)
+  const handleDeletePersonalWord = async (itemOrId: WordItem | string) => {
+    const id = typeof itemOrId === 'string' ? itemOrId : itemOrId.id;
+    const isPersonal = typeof itemOrId === 'string' ? true : (itemOrId.isPersonal ?? true);
+    if (!confirm('Bu kelimeyi silmek istediğinize emin misiniz?')) return;
+    try {
+      if (isPersonal) {
+        if (userProfile?.uid && !id.startsWith('guest_')) {
+          await deleteDoc(doc(db, 'users', userProfile.uid, 'personal_vocabulary', id));
+        } else {
+          setPersonalWords(prev => {
+            const updated = prev.filter(w => w.id !== id);
+            try {
+              localStorage.setItem('sirca_vocab_personal_cache_guest', JSON.stringify(updated));
+            } catch (e) {}
+            return updated;
+          });
+        }
+      } else if (userProfile?.role === 'admin') {
+        await deleteDoc(doc(db, 'global_vocabulary', id));
+      }
     } catch (err) {
       console.error(err);
       alert('Silme esnasında bir hata meydana geldi.');
     }
   };
 
-  // --- MATCHING GAME ENGINE ---
-  const startMatchingGame = () => {
-    if (filteredWords.length < 5) {
-      alert("Eşleştirme oyunu oynamak için listenizde en az 5 kelime olması gerekir!");
+  // Active game words resolver
+  const resolveGamePool = (customPool?: WordItem[]) => {
+    if (customPool && customPool.length > 0) return customPool;
+    if (selectedWordIds.size > 0) {
+      const selected = mergedWords.filter(w => selectedWordIds.has(w.id));
+      if (selected.length > 0) return selected;
+    }
+    return filteredWords;
+  };
+
+  const getSourceLabel = (pool: WordItem[]) => {
+    if (selectedWordIds.size > 0) return `Seçilen ${selectedWordIds.size} Özel Kelime`;
+    if (selectedNotebook) return `"${selectedNotebook.name}" Defteri (${pool.length} Kelime)`;
+    if (selectedCategory !== 'all') return `"${selectedCategory}" Kategorisi (${pool.length} Kelime)`;
+    if (wordTypeFilter === 'personal') return `Kişisel Kelimelerim (${pool.length} Kelime)`;
+    if (searchQuery.trim()) return `Arama Sonuçları (${pool.length} Kelime)`;
+    return `Tüm Kelime Haznesi (${pool.length} Kelime)`;
+  };
+
+  // --- FLASHCARDS ENGINE ---
+  const startFlashcards = (customPool?: WordItem[]) => {
+    const pool = resolveGamePool(customPool);
+    if (pool.length === 0) {
+      alert("Flaşkart oynamak için listenizde en az 1 kelime olmalıdır!");
+      return;
+    }
+    setActiveFlashcardWords(pool);
+    setFlashcardIndex(0);
+    setIsFlipped(false);
+    setGameSourceTitle(getSourceLabel(pool));
+    setActiveGame('flashcards');
+  };
+
+  // --- MATCHING GAME ENGINE (UPGRADED) ---
+  const startMatchingGame = (customPool?: WordItem[]) => {
+    const pool = resolveGamePool(customPool);
+    if (pool.length < 2) {
+      alert("Eşleştirme oyunu oynamak için listenizde en az 2 kelime olması gerekir!");
       return;
     }
 
-    // Pick 6 random words
-    const shuffled = [...filteredWords].sort(() => 0.5 - Math.random());
-    const selected = shuffled.slice(0, 6);
+    // Pick up to 8 pairs dynamically
+    const pairCount = Math.min(8, pool.length);
+    const shuffled = [...pool].sort(() => 0.5 - Math.random());
+    const selected = shuffled.slice(0, pairCount);
 
-    // Create cards: 6 English, 6 Turkish
+    // Create cards: English and Turkish pairs
     const cards: any[] = [];
     selected.forEach(w => {
       cards.push({ id: `en-${w.id}`, wordId: w.id, text: w.word, lang: 'en' });
@@ -937,9 +1322,12 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     setMatchingCards(cards.sort(() => 0.5 - Math.random()));
     setSelectedCard(null);
     setMatchedIds([]);
+    setMismatchedIds([]);
     setMatchingMoves(0);
     setMatchingTime(0);
+    setMatchingPoints(0);
     setIsTimerActive(true);
+    setGameSourceTitle(getSourceLabel(pool));
     setActiveGame('matching');
   };
 
@@ -957,7 +1345,7 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
   }, [isTimerActive]);
 
   const handleCardClick = (card: any) => {
-    if (matchedIds.includes(card.wordId)) return;
+    if (matchedIds.includes(card.wordId) || mismatchedIds.length > 0) return;
     if (selectedCard && selectedCard.id === card.id) {
       setSelectedCard(null);
       return;
@@ -966,42 +1354,73 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     if (!selectedCard) {
       setSelectedCard(card);
     } else {
-      // We have an active selection, user selected second card
-      setMatchingMoves(prev => prev + 1);
+      const nextMoves = matchingMoves + 1;
+      setMatchingMoves(nextMoves);
       
       if (selectedCard.lang !== card.lang && selectedCard.wordId === card.wordId) {
         // Matched!
-        setMatchedIds(prev => [...prev, card.wordId]);
+        const nextMatched = [...matchedIds, card.wordId];
+        setMatchedIds(nextMatched);
         setSelectedCard(null);
-        if (matchedIds.length + 1 === 6) {
+        if (nextMatched.length === matchingCards.length / 2) {
           setIsTimerActive(false);
+          const pairs = matchingCards.length / 2;
+          const extraMoves = Math.max(0, nextMoves - pairs);
+          const timePenalty = Math.floor(matchingTime / 2);
+          const pts = Math.max(30, Math.round(100 - (extraMoves * 7) - timePenalty));
+          setMatchingPoints(pts);
         }
       } else {
-        // Mis-matched
-        setSelectedCard(card); // Set as current selected
+        // Mis-matched: Flash visually then clear
+        setMismatchedIds([selectedCard.id, card.id]);
+        setTimeout(() => {
+          setMismatchedIds([]);
+          setSelectedCard(null);
+        }, 550);
       }
     }
   };
 
-  // --- QUIZ ENGINE ---
-  const startQuizGame = () => {
-    if (filteredWords.length < 4) {
-      alert("Sınav modu için listenizde en az 4 kelime olması gerekir!");
+  // --- QUIZ ENGINE (UPGRADED WITH POINTS & COMBO) ---
+  const startQuizGame = (customPool?: WordItem[], customCount?: number) => {
+    const pool = resolveGamePool(customPool);
+    if (pool.length < 2) {
+      alert("Sınav modu için listenizde en az 2 kelime olması gerekir!");
       return;
     }
 
-    const testPool = [...filteredWords].sort(() => 0.5 - Math.random());
-    const limitCount = Math.min(testPool.length, 10);
+    const testPool = [...pool].sort(() => 0.5 - Math.random());
+    const limitCount = customCount || (selectedWordIds.size > 0 ? selectedWordIds.size : Math.min(testPool.length, 25));
     const questions: any[] = [];
+
+    // Distractor backup pool from all words
+    const allKnownDistractors = Array.from(new Set(mergedWords.map(w => w.translation).filter(Boolean)));
+    const genericDistractors = [
+      "Mükemmel, kusursuz",
+      "Geliştirmek, artırmak",
+      "Farkında olmak",
+      "Başarmak, elde etmek",
+      "Karşılaştırmak",
+      "Önemli, kayda değer"
+    ];
 
     for (let i = 0; i < limitCount; i++) {
       const word = testPool[i];
-      // Generate options
-      const otherWords = filteredWords.filter(w => w.id !== word.id);
-      const distractors = otherWords.sort(() => 0.5 - Math.random()).slice(0, 3);
+      const otherWords = pool.filter(w => w.id !== word.id);
+      let distractors: string[] = otherWords.sort(() => 0.5 - Math.random()).slice(0, 3).map(w => w.translation);
+
+      if (distractors.length < 3) {
+        for (const extra of [...allKnownDistractors, ...genericDistractors]) {
+          if (extra !== word.translation && !distractors.includes(extra)) {
+            distractors.push(extra);
+            if (distractors.length === 3) break;
+          }
+        }
+      }
+
       const options = [
         { text: word.translation, isCorrect: true },
-        ...distractors.map(d => ({ text: d.translation, isCorrect: false }))
+        ...distractors.map(d => ({ text: d, isCorrect: false }))
       ].sort(() => 0.5 - Math.random());
 
       questions.push({
@@ -1017,7 +1436,9 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     setCurrentQuizIndex(0);
     setSelectedQuizAnswer(null);
     setIsAnswerRevealed(false);
-    setQuizScore({ correct: 0, wrong: 0 });
+    setQuizScore({ correct: 0, wrong: 0, points: 0, streak: 0, maxStreak: 0 });
+    setQuizFinished(false);
+    setGameSourceTitle(getSourceLabel(pool));
     setActiveGame('quiz');
   };
 
@@ -1028,9 +1449,24 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
     
     const currentQ = quizQuestions[currentQuizIndex];
     if (optionIdx === currentQ.correctAnswer) {
-      setQuizScore(prev => ({ ...prev, correct: prev.correct + 1 }));
+      setQuizScore(prev => {
+        const nextStreak = prev.streak + 1;
+        const comboBonus = nextStreak >= 5 ? 10 : nextStreak >= 3 ? 5 : 0;
+        const earned = 10 + comboBonus;
+        return {
+          ...prev,
+          correct: prev.correct + 1,
+          points: prev.points + earned,
+          streak: nextStreak,
+          maxStreak: Math.max(prev.maxStreak, nextStreak)
+        };
+      });
     } else {
-      setQuizScore(prev => ({ ...prev, wrong: prev.wrong + 1 }));
+      setQuizScore(prev => ({
+        ...prev,
+        wrong: prev.wrong + 1,
+        streak: 0
+      }));
     }
   };
 
@@ -1040,9 +1476,33 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
       setSelectedQuizAnswer(null);
       setIsAnswerRevealed(false);
     } else {
-      // Completed
+      setQuizFinished(true);
     }
   };
+
+  // Keyboard navigation for Flashcards
+  useEffect(() => {
+    const flashPool = activeFlashcardWords.length > 0 ? activeFlashcardWords : filteredWords;
+    if (activeGame !== 'flashcards' || flashPool.length === 0) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return;
+
+      if (e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        setIsFlipped(prev => !prev);
+      } else if (e.key === 'ArrowRight') {
+        setIsFlipped(false);
+        setFlashcardIndex(prev => (prev + 1) % flashPool.length);
+      } else if (e.key === 'ArrowLeft') {
+        setIsFlipped(false);
+        setFlashcardIndex(prev => (prev - 1 + flashPool.length) % flashPool.length);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeGame, activeFlashcardWords, filteredWords]);
 
   return (
     <div className="w-full min-h-screen bg-neutral-950 text-white pb-32">
@@ -1104,26 +1564,60 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
           </div>
         </div>
 
-        {/* STATS BAR */}
-        <div className="max-w-4xl mx-auto grid grid-cols-3 gap-3 md:gap-4 mt-10 bg-neutral-900/60 p-4 md:p-6 rounded-[2rem] border border-white/5 backdrop-blur-md">
-          <div className="flex flex-col items-center justify-center p-2 text-center rounded-2xl hover:bg-white/5 transition-all">
-            <span className="text-[10px] text-neutral-400 font-black uppercase tracking-widest">
+        {/* STATS BAR (CLICKABLE INTERACTIVE SHORTCUTS) */}
+        <div className="max-w-4xl mx-auto grid grid-cols-3 gap-3 md:gap-4 mt-10 bg-neutral-900/60 p-3 md:p-5 rounded-[2rem] border border-white/5 backdrop-blur-md">
+          <button
+            onClick={() => {
+              setSelectedNotebook(null);
+              setWordTypeFilter('all');
+              setSelectedCategory('all');
+              setSearchQuery('');
+              setActiveTab('words');
+            }}
+            title="Tüm kelimeleri listele ve hazırla"
+            className="flex flex-col items-center justify-center p-2.5 text-center rounded-2xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer group"
+          >
+            <span className="text-[10px] text-neutral-400 group-hover:text-indigo-300 font-black uppercase tracking-widest transition-colors">
               {selectedNotebook ? 'DEFTERDEKİ KELİME' : 'TÜM KELİMELER'}
             </span>
             <span className="text-2xl md:text-4xl font-extrabold text-indigo-400 mt-1">{mergedWords.length}</span>
-          </div>
-          <div className="flex flex-col items-center justify-center p-2 text-center rounded-2xl border-x border-white/5 hover:bg-white/5 transition-all">
-            <span className="text-[10px] text-neutral-400 font-black uppercase tracking-widest">
+            <span className="text-[9px] text-neutral-500 font-bold mt-0.5">Tümünü Seç & Oyna</span>
+          </button>
+          
+          <button
+            onClick={() => {
+              setSelectedNotebook(null);
+              setWordTypeFilter('personal');
+              setSelectedCategory('all');
+              setActiveTab('words');
+            }}
+            title="Yalnızca kişisel kelimelerimi filtrele"
+            className="flex flex-col items-center justify-center p-2.5 text-center rounded-2xl border-x border-white/5 hover:bg-white/10 active:scale-95 transition-all cursor-pointer group"
+          >
+            <span className="text-[10px] text-neutral-400 group-hover:text-emerald-300 font-black uppercase tracking-widest transition-colors">
               {selectedNotebook ? 'DEFTER AYRINTISI' : 'KİŞİSEL KELİMEM'}
             </span>
             <span className="text-2xl md:text-4xl font-extrabold text-emerald-400 mt-1">
               {selectedNotebook ? 'Özel' : personalWords.length}
             </span>
-          </div>
-          <div className="flex flex-col items-center justify-center p-2 text-center rounded-2xl hover:bg-white/5 transition-all">
-            <span className="text-[10px] text-neutral-400 font-black uppercase tracking-widest">KATEGORİLER</span>
+            <span className="text-[9px] text-neutral-500 font-bold mt-0.5">Kişisel Oyna</span>
+          </button>
+
+          <button
+            onClick={() => {
+              const el = document.getElementById('category-filter-bar');
+              if (el) el.scrollIntoView({ behavior: 'smooth' });
+              setActiveTab('words');
+            }}
+            title="Kategorilere göre filtrele"
+            className="flex flex-col items-center justify-center p-2.5 text-center rounded-2xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer group"
+          >
+            <span className="text-[10px] text-neutral-400 group-hover:text-amber-300 font-black uppercase tracking-widest transition-colors">
+              KATEGORİLER
+            </span>
             <span className="text-2xl md:text-4xl font-extrabold text-amber-400 mt-1">{categoriesPresent.length || 1}</span>
-          </div>
+            <span className="text-[9px] text-neutral-500 font-bold mt-0.5">Kategori Seç</span>
+          </button>
         </div>
       </div>
 
@@ -1204,6 +1698,69 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
         </div>
       )}
 
+      {/* AKTİF DEFTER BANNERI (Eğer bir defter seçildiyse) */}
+      {!activeGame && selectedNotebook && (
+        <div className="max-w-4xl mx-auto px-4 mt-6">
+          <div className="bg-gradient-to-r from-indigo-950/60 via-neutral-900 to-indigo-900/40 border border-indigo-500/30 rounded-3xl p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-xl backdrop-blur-md">
+            <div className="flex items-center space-x-3.5">
+              <div className="p-3 bg-indigo-500/20 border border-indigo-500/30 text-indigo-400 rounded-2xl shrink-0">
+                <Bookmark className="w-6 h-6" />
+              </div>
+              <div>
+                <div className="flex items-center space-x-2">
+                  <span className="text-[9px] bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded font-black uppercase tracking-wider">
+                    Aktif Defter
+                  </span>
+                  <span className="text-xs text-neutral-400 font-bold">
+                    {mergedWords.length} Kelime
+                  </span>
+                </div>
+                <h2 className="text-xl sm:text-2xl font-black text-white uppercase tracking-tight mt-0.5">
+                  {selectedNotebook.name}
+                </h2>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => {
+                  setNewWord(prev => ({ ...prev, notebookId: selectedNotebook.id }));
+                  setShowAddModal(true);
+                }}
+                className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-md shadow-indigo-600/20"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Bu Deftere Kelime Ekle
+              </button>
+              {selectedNotebook.id !== 'default' && (
+                <>
+                  <button
+                    onClick={(e) => handleRenameNotebook(e, selectedNotebook.id, selectedNotebook.name)}
+                    className="p-2.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl transition-colors cursor-pointer"
+                    title="Defter Adını Düzenle"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={(e) => handleDeleteNotebook(e, selectedNotebook.id, selectedNotebook.name)}
+                    className="p-2.5 bg-neutral-800 hover:bg-red-600/40 text-neutral-300 hover:text-red-400 rounded-xl transition-colors cursor-pointer"
+                    title="Defteri Sil"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+              <button
+                onClick={() => setSelectedNotebook(null)}
+                className="px-3.5 py-2.5 bg-white/5 hover:bg-white/10 text-neutral-300 text-xs font-black uppercase tracking-wider rounded-xl transition-all border border-white/10 cursor-pointer"
+              >
+                Tüm Defterler
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* GAMES AND MAIN SWITCH TABS */}
       {!activeGame ? (
         <div className="max-w-4xl mx-auto px-4 mt-6">
@@ -1231,40 +1788,164 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
             <div className="space-y-6">
               
               {/* Filter controls */}
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 bg-neutral-900/40 p-4 rounded-3xl border border-white/5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 bg-neutral-900/40 p-4 rounded-3xl border border-white/5">
                 {/* Search inputs */}
-                <div className="relative md:col-span-2">
+                <div className="relative sm:col-span-2 md:col-span-2">
                   <Search className="absolute left-4 top-3.5 w-4 h-4 text-neutral-500" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Kelime veya anlama göre ara..."
-                    className="w-full bg-neutral-950 border border-white/5 pl-11 pr-4 py-3 rounded-2xl font-bold text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-white placeholder-neutral-500"
+                    placeholder="Kelime, anlam veya cümlede ara..."
+                    className="w-full bg-neutral-950 border border-white/5 pl-11 pr-10 py-3 rounded-2xl font-bold text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-white placeholder-neutral-500"
                   />
+                  {searchQuery && (
+                    <button
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-3.5 top-3.5 text-neutral-500 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
-                {/* Category select */}
-                <div>
-                  <select
-                    value={selectedCategory}
-                    onChange={(e) => setSelectedCategory(e.target.value)}
-                    className="w-full bg-neutral-950 border border-white/5 p-3 rounded-2xl font-bold text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-neutral-300"
-                  >
-                    <option value="all">Kategori: Tümü</option>
-                    {categoriesPresent.map(cat => <option key={cat} value={cat}>{cat}</option>)}
-                  </select>
-                </div>
+
                 {/* Word source select */}
                 <div>
                   <select
                     value={wordTypeFilter}
                     onChange={(e) => setWordTypeFilter(e.target.value as any)}
-                    className="w-full bg-neutral-950 border border-white/5 p-3 rounded-2xl font-bold text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-neutral-300"
+                    className="w-full bg-neutral-950 border border-white/5 p-3 rounded-2xl font-bold text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-neutral-300 cursor-pointer"
                   >
                     <option value="all">Kaynak: Tüm Kelimeler</option>
                     <option value="global">Kaynak: Sırça Akademi Listesi</option>
                     <option value="personal">Kaynak: Kendi Kelimelerim</option>
                   </select>
+                </div>
+
+                {/* Sort select */}
+                <div>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as any)}
+                    className="w-full bg-neutral-950 border border-white/5 p-3 rounded-2xl font-bold text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-neutral-300 cursor-pointer"
+                  >
+                    <option value="newest">Sıralama: En Yeni</option>
+                    <option value="alphabetical">Sıralama: A-Z (İngilizce)</option>
+                    <option value="alphabetical-desc">Sıralama: Z-A (İngilizce)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Quick Category Filter Pills */}
+              {categoriesPresent.length > 0 && (
+                <div id="category-filter-bar" className="flex items-center gap-1.5 overflow-x-auto pb-1 select-none scroll-mt-24">
+                  <button
+                    onClick={() => setSelectedCategory('all')}
+                    className={`px-3 py-1.5 rounded-xl font-black uppercase tracking-wider text-[10px] shrink-0 transition-all cursor-pointer ${
+                      selectedCategory === 'all'
+                        ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
+                        : 'bg-neutral-900 border border-white/5 text-neutral-400 hover:text-white hover:bg-neutral-800'
+                    }`}
+                  >
+                    Tümü ({mergedWords.length})
+                  </button>
+                  {categoriesPresent.map(cat => {
+                    const catCount = mergedWords.filter(w => w.category === cat).length;
+                    return (
+                      <button
+                        key={cat}
+                        onClick={() => setSelectedCategory(cat)}
+                        className={`px-3 py-1.5 rounded-xl font-black uppercase tracking-wider text-[10px] shrink-0 transition-all cursor-pointer ${
+                          selectedCategory === cat
+                            ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
+                            : 'bg-neutral-900 border border-white/5 text-neutral-400 hover:text-white hover:bg-neutral-800'
+                        }`}
+                      >
+                        {cat} ({catCount})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* ACTIONABLE GAME & MULTI-SELECT QUICK LAUNCH BAR */}
+              <div className="bg-gradient-to-r from-neutral-900 via-indigo-950/40 to-neutral-900 p-4 md:p-5 rounded-3xl border border-indigo-500/25 shadow-xl space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-white/5 pb-3">
+                  <div className="flex items-center space-x-2">
+                    <Zap className="w-4 h-4 text-amber-400 animate-pulse shrink-0" />
+                    <span className="text-xs font-black uppercase tracking-wider text-white">
+                      {selectedWordIds.size > 0 
+                        ? `Seçilen ${selectedWordIds.size} Özel Kelime` 
+                        : selectedNotebook 
+                          ? `"${selectedNotebook.name}" (${filteredWords.length} Kelime)`
+                          : selectedCategory !== 'all'
+                            ? `"${selectedCategory}" (${filteredWords.length} Kelime)`
+                            : `Tüm Liste (${filteredWords.length} Kelime)`}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => {
+                        setIsSelectionMode(prev => !prev);
+                        if (isSelectionMode) setSelectedWordIds(new Set());
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer ${
+                        isSelectionMode 
+                          ? 'bg-amber-500 text-neutral-950 shadow-md shadow-amber-500/20' 
+                          : 'bg-white/5 hover:bg-white/10 text-neutral-300 border border-white/10'
+                      }`}
+                    >
+                      {isSelectionMode ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+                      <span>{isSelectionMode ? 'Seçim Modu Açık' : 'Kelimeleri Seç'}</span>
+                    </button>
+
+                    {isSelectionMode && (
+                      <>
+                        <button
+                          onClick={() => setSelectedWordIds(new Set(filteredWords.map(w => w.id)))}
+                          className="px-2.5 py-1.5 bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-[10px] font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer"
+                        >
+                          Tümünü Seç ({filteredWords.length})
+                        </button>
+                        {selectedWordIds.size > 0 && (
+                          <button
+                            onClick={() => setSelectedWordIds(new Set())}
+                            className="px-2.5 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-[10px] font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer"
+                          >
+                            Temizle
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3 Game Launch Buttons with live counts */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <button
+                    onClick={() => startFlashcards()}
+                    className="p-3.5 bg-indigo-600/20 hover:bg-indigo-600 border border-indigo-500/30 hover:border-indigo-400 text-indigo-300 hover:text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center space-x-2 active:scale-95 cursor-pointer shadow-md group"
+                  >
+                    <Layers className="w-4 h-4 text-indigo-400 group-hover:text-white group-hover:rotate-12 transition-transform" />
+                    <span>🎴 Flaşkart Başlat</span>
+                  </button>
+
+                  <button
+                    onClick={() => startMatchingGame()}
+                    className="p-3.5 bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/30 hover:border-emerald-400 text-emerald-300 hover:text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center space-x-2 active:scale-95 cursor-pointer shadow-md group"
+                  >
+                    <Puzzle className="w-4 h-4 text-emerald-400 group-hover:text-white group-hover:scale-110 transition-transform" />
+                    <span>🧩 Eşleştirme Oyna</span>
+                  </button>
+
+                  <button
+                    onClick={() => startQuizGame()}
+                    className="p-3.5 bg-amber-600/20 hover:bg-amber-600 border border-amber-500/30 hover:border-amber-400 text-amber-300 hover:text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center space-x-2 active:scale-95 cursor-pointer shadow-md group"
+                  >
+                    <Trophy className="w-4 h-4 text-amber-400 group-hover:text-white group-hover:animate-bounce transition-transform" />
+                    <span>🏆 Puanlı Test Başlat</span>
+                  </button>
                 </div>
               </div>
 
@@ -1276,100 +1957,249 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
                 </div>
               )}
 
-              {/* Infinite list */}
+              {/* Empty state */}
               {!isLoading && filteredWords.length === 0 ? (
-                <div className="bg-neutral-900/30 p-12 text-center rounded-[2.5rem] border border-white/5">
-                  <Languages className="w-12 h-12 text-neutral-600 mx-auto mb-4" />
-                  <h3 className="text-lg font-black uppercase tracking-tighter text-neutral-400">Hiç Kelime Bulunamadı</h3>
-                  <p className="text-neutral-500 text-xs mt-2 max-w-sm mx-auto font-medium">
-                    Arama kriterlerinizi değiştirmeyi deneyin ya da sağ üstteki buton ile kendi kelimelerinizi atölyeye eklemeye başlayın!
+                <div className="bg-neutral-900/30 p-10 sm:p-14 text-center rounded-[2.5rem] border border-white/5 space-y-4">
+                  <Languages className="w-12 h-12 text-neutral-600 mx-auto" />
+                  <h3 className="text-lg font-black uppercase tracking-tight text-neutral-300">
+                    {selectedNotebook ? `"${selectedNotebook.name}" Defterinde Kelime Yok` : 'Hiç Kelime Bulunamadı'}
+                  </h3>
+                  <p className="text-neutral-500 text-xs max-w-sm mx-auto font-medium leading-relaxed">
+                    {selectedNotebook 
+                      ? 'Bu deftere henüz bir kelime eklemediniz. Aşağıdaki butonla hemen bu deftere yeni kelime ekleyebilirsiniz.' 
+                      : 'Arama kriterlerinizi değiştirmeyi deneyin ya da "Kelimeni Ekle" butonu ile atölyenize ilk kelimenizi kaydedin!'}
                   </p>
+                  <div>
+                    <button
+                      onClick={() => {
+                        setNewWord(prev => ({ ...prev, notebookId: selectedNotebook ? selectedNotebook.id : 'default' }));
+                        setShowAddModal(true);
+                      }}
+                      className="px-5 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-indigo-600/20 inline-flex items-center gap-1.5"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {selectedNotebook ? 'Bu Deftere Kelime Ekle' : 'Kelimeni Ekle'}
+                    </button>
+                  </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {filteredWords.map((item, idx) => (
-                    <motion.div
-                      key={item.id}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="bg-neutral-900 border border-white/5 rounded-[2rem] p-5 sm:p-6 hover:border-indigo-500/20 hover:bg-neutral-900/80 transition-all flex flex-col justify-between group relative"
-                    >
-                      <div className="absolute top-4 right-4 flex items-center space-x-1.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-all">
-                        <button
-                          onClick={() => speakWord(item.word)}
-                          title="Telif ve Telaffuz"
-                          className="w-8 h-8 bg-neutral-800 hover:bg-indigo-600 hover:text-white text-neutral-400 rounded-xl flex items-center justify-center transition-all cursor-pointer"
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {filteredWords.slice(0, visibleCount).map((item) => {
+                      const isSelected = selectedWordIds.has(item.id);
+
+                      return (
+                        <motion.div
+                          key={item.id}
+                          initial={{ opacity: 0, y: 10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          onClick={() => {
+                            if (isSelectionMode) {
+                              toggleWordSelection(item.id);
+                            }
+                          }}
+                          className={`bg-neutral-900 border rounded-[2rem] p-5 sm:p-6 transition-all flex flex-col justify-between group relative ${
+                            isSelected 
+                              ? 'border-amber-500/70 bg-amber-500/5 ring-1 ring-amber-500/40 shadow-lg shadow-amber-500/10' 
+                              : 'border-white/5 hover:border-indigo-500/20 hover:bg-neutral-900/80'
+                          } ${isSelectionMode ? 'cursor-pointer' : ''}`}
                         >
-                          <Volume2 className="w-4 h-4" />
-                        </button>
-                        {item.isPersonal && (
-                          <button
-                            onClick={() => handleDeletePersonalWord(item.id)}
-                            title="Kelimeyi Atölyeden Sil"
-                            className="w-8 h-8 bg-neutral-800 hover:bg-red-600 hover:text-white text-neutral-400 rounded-xl flex items-center justify-center transition-all cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-
-                      <div>
-                        {/* Word Details */}
-                        <div className="flex items-center space-x-2">
-                          <span className={`text-[8px] font-black uppercase tracking-widest px-2.5 py-1 rounded-md ${
-                            item.isPersonal ? 'bg-emerald-500/10 text-emerald-400' : 'bg-indigo-500/10 text-indigo-400'
-                          }`}>
-                            {item.isPersonal ? 'KİŞİSEL' : 'AKADEMİK'}
-                          </span>
-                          {item.category && (
-                            <span className="text-[8px] bg-neutral-800 text-neutral-400 px-2 rounded-md py-1 font-black uppercase tracking-wider">
-                              {item.category}
-                            </span>
+                          {/* Selection Checkbox */}
+                          {isSelectionMode && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleWordSelection(item.id);
+                              }}
+                              className="absolute top-4 left-4 z-10 p-1 text-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
+                            >
+                              {isSelected ? (
+                                <CheckSquare className="w-5 h-5 text-amber-400" />
+                              ) : (
+                                <Square className="w-5 h-5 text-neutral-600 hover:text-neutral-400" />
+                              )}
+                            </button>
                           )}
-                        </div>
 
-                        <h3 className="text-xl md:text-2xl font-black mt-3 text-white uppercase tracking-tight flex items-center gap-2">
-                          {item.word}
-                        </h3>
-                        <p className="text-emerald-400 font-extrabold text-sm mt-1 uppercase tracking-tight">
-                          {item.translation}
-                        </p>
+                          {/* Card Action Buttons */}
+                          <div className="absolute top-4 right-4 flex items-center space-x-1.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-all z-10" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              onClick={() => speakWord(item.word)}
+                              title="Telif ve Telaffuz"
+                              className="w-8 h-8 bg-neutral-800 hover:bg-indigo-600 hover:text-white text-neutral-400 rounded-xl flex items-center justify-center transition-all cursor-pointer"
+                            >
+                              <Volume2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={(e) => handleCopyWord(e, item)}
+                              title="Kelime ve Anlamı Kopyala"
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
+                                copiedWordId === item.id 
+                                  ? 'bg-emerald-600 text-white' 
+                                  : 'bg-neutral-800 hover:bg-emerald-600 hover:text-white text-neutral-400'
+                              }`}
+                            >
+                              {copiedWordId === item.id ? (
+                                <CheckCheck className="w-3.5 h-3.5 text-white" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            {(item.isPersonal || userProfile?.role === 'admin') && (
+                              <button
+                                onClick={() => handleStartEdit(item)}
+                                title="Kelimeyi Düzenle"
+                                className="w-8 h-8 bg-neutral-800 hover:bg-amber-600 hover:text-white text-neutral-400 rounded-xl flex items-center justify-center transition-all cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {(item.isPersonal || userProfile?.role === 'admin') && (
+                              <button
+                                onClick={() => handleDeletePersonalWord(item)}
+                                title="Kelimeyi Sil"
+                                className="w-8 h-8 bg-neutral-800 hover:bg-red-600 hover:text-white text-neutral-400 rounded-xl flex items-center justify-center transition-all cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
 
-                        {item.example && (() => {
-                          const parsed = parseExample(item.example);
-                          return (
-                            <div className="mt-4 pt-3 border-t border-white/5 text-left space-y-2">
-                              {parsed.en && (
-                                <div className="flex items-start gap-1.5 justify-between">
-                                  <p className="text-xs text-neutral-300 italic font-semibold leading-relaxed flex-1">
-                                    "{parsed.en}"
-                                  </p>
-                                  <button
-                                    onClick={(e) => { e.stopPropagation(); speakWord(parsed.en); }}
-                                    className="p-1 rounded bg-white/5 hover:bg-neutral-800 text-neutral-400 hover:text-indigo-400 transition-colors cursor-pointer shrink-0"
-                                    title="Cümleyi Seslendir"
-                                  >
-                                    <Volume2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              )}
-                              {parsed.tr && (
-                                <p className="text-xs text-emerald-400 font-medium leading-relaxed">
-                                  Anlamı: {parsed.tr}
-                                </p>
-                              )}
-                              {parsed.note && (
-                                <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-[10px] text-indigo-300 font-bold leading-relaxed flex items-start gap-1.5 mt-2">
-                                  <span className="shrink-0">💡</span>
-                                  <span>{parsed.note}</span>
-                                </div>
+                          <div className={isSelectionMode ? 'pl-8' : ''}>
+                            {/* Word Details */}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={`text-[8px] font-black uppercase tracking-widest px-2.5 py-1 rounded-md ${
+                                item.isPersonal ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
+                              }`}>
+                                {item.isPersonal ? 'KİŞİSEL' : 'AKADEMİK'}
+                              </span>
+                              {item.category && (() => {
+                                let catColor = 'bg-neutral-800 text-neutral-300';
+                                if (item.category === 'Fiil') catColor = 'bg-sky-500/15 text-sky-300 border border-sky-500/25';
+                                else if (item.category === 'İsim') catColor = 'bg-amber-500/15 text-amber-300 border border-amber-500/25';
+                                else if (item.category === 'Sıfat') catColor = 'bg-purple-500/15 text-purple-300 border border-purple-500/25';
+                                else if (item.category === 'Zarf') catColor = 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25';
+                                else if (item.category === 'Phrasal Verb') catColor = 'bg-rose-500/15 text-rose-300 border border-rose-500/25';
+                                else if (item.category === 'Cümle') catColor = 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/25';
+                                return (
+                                  <span className={`text-[8px] px-2 rounded-md py-1 font-black uppercase tracking-wider ${catColor}`}>
+                                    {item.category}
+                                  </span>
+                                );
+                              })()}
+                              {item.isPersonal && item.notebookName && !selectedNotebook && (
+                                <span className="text-[8px] bg-neutral-800/80 text-neutral-400 border border-white/5 px-2 rounded-md py-1 font-bold uppercase tracking-wider flex items-center gap-1">
+                                  <Bookmark className="w-2.5 h-2.5 text-indigo-400" />
+                                  {item.notebookName}
+                                </span>
                               )}
                             </div>
-                          );
-                        })()}
-                      </div>
-                    </motion.div>
-                  ))}
+
+                            <h3 className="text-xl md:text-2xl font-black mt-3 text-white uppercase tracking-tight flex items-center gap-2">
+                              {item.word}
+                            </h3>
+                            <p className="text-emerald-400 font-extrabold text-sm mt-1 uppercase tracking-tight">
+                              {item.translation}
+                            </p>
+
+                            {item.example && (() => {
+                              const parsed = parseExample(item.example);
+                              return (
+                                <div className="mt-4 pt-3 border-t border-white/5 text-left space-y-2">
+                                  {parsed.en && (
+                                    <div className="flex items-start gap-1.5 justify-between">
+                                      <p className="text-xs text-neutral-300 italic font-semibold leading-relaxed flex-1">
+                                        "{parsed.en}"
+                                      </p>
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); speakWord(parsed.en); }}
+                                        className="p-1 rounded bg-white/5 hover:bg-neutral-800 text-neutral-400 hover:text-indigo-400 transition-colors cursor-pointer shrink-0"
+                                        title="Cümleyi Seslendir"
+                                      >
+                                        <Volume2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+                                  {parsed.tr && (
+                                    <p className="text-xs text-emerald-400 font-medium leading-relaxed">
+                                      Anlamı: {parsed.tr}
+                                    </p>
+                                  )}
+                                  {parsed.note && (
+                                    <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-[10px] text-indigo-300 font-bold leading-relaxed flex items-start gap-1.5 mt-2">
+                                      <span className="shrink-0">💡</span>
+                                      <span>{parsed.note}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Mobile-optimized Pagination / Load More */}
+                  {filteredWords.length > visibleCount && (
+                    <div className="flex items-center justify-center gap-3 pt-4 pb-2">
+                      <button
+                        onClick={() => setVisibleCount(prev => prev + 50)}
+                        className="px-6 py-3 bg-neutral-900 hover:bg-neutral-800 border border-white/10 text-white rounded-2xl text-xs font-black uppercase tracking-wider transition-all shadow-md active:scale-95 cursor-pointer inline-flex items-center gap-2"
+                      >
+                        <span>Daha Fazla Göster ({visibleCount} / {filteredWords.length})</span>
+                        <ChevronRight className="w-4 h-4 rotate-90" />
+                      </button>
+                      <button
+                        onClick={() => setVisibleCount(filteredWords.length)}
+                        className="px-4 py-3 bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white rounded-2xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer"
+                      >
+                        Tümünü Aç
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* Floating Action Bar for Selected Words */}
+              {selectedWordIds.size > 0 && (
+                <div className="fixed bottom-20 sm:bottom-8 left-4 right-4 max-w-xl mx-auto z-40 bg-neutral-900/95 backdrop-blur-xl border border-amber-500/50 p-3.5 rounded-3xl shadow-[0_10px_40px_rgba(0,0,0,0.8)] flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-5 duration-200">
+                  <div className="flex items-center space-x-2 pl-2">
+                    <Target className="w-5 h-5 text-amber-400 shrink-0" />
+                    <div>
+                      <span className="text-xs font-black text-white uppercase block leading-tight">
+                        {selectedWordIds.size} KELİME SEÇİLDİ
+                      </span>
+                      <button
+                        onClick={() => setSelectedWordIds(new Set())}
+                        className="text-[10px] text-red-400 hover:underline font-bold"
+                      >
+                        Vazgeç & Temizle
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => startFlashcards()}
+                      className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-md"
+                    >
+                      🎴 Flaşkart
+                    </button>
+                    <button
+                      onClick={() => startMatchingGame()}
+                      className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-md"
+                    >
+                      🧩 Eşleştirme
+                    </button>
+                    <button
+                      onClick={() => startQuizGame()}
+                      className="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-neutral-950 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-md"
+                    >
+                      🏆 Sınav
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -1397,18 +2227,10 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
                     </p>
                   </div>
                   <button
-                    onClick={() => {
-                      if (filteredWords.length === 0) {
-                        alert("Flaşkart oynamak için listenizde en az 1 kelime olmalıdır!");
-                        return;
-                      }
-                      setFlashcardIndex(0);
-                      setIsFlipped(false);
-                      setActiveGame('flashcards');
-                    }}
-                    className="w-full mt-6 py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer"
+                    onClick={() => startFlashcards()}
+                    className="w-full mt-6 py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer shadow-md shadow-indigo-600/20 active:scale-98"
                   >
-                    {selectedNotebook ? 'DEFTERİ BAŞLAT' : 'KARTLARI BAŞLAT'}
+                    {selectedWordIds.size > 0 ? `SEÇİLENLERLE BAŞLAT (${selectedWordIds.size})` : selectedNotebook ? 'DEFTERİ BAŞLAT' : 'KARTLARI BAŞLAT'}
                   </button>
                 </div>
 
@@ -1428,10 +2250,10 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
                     </p>
                   </div>
                   <button
-                    onClick={startMatchingGame}
-                    className="w-full mt-6 py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer"
+                    onClick={() => startMatchingGame()}
+                    className="w-full mt-6 py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer shadow-md shadow-emerald-600/20 active:scale-98"
                   >
-                    {selectedNotebook ? 'EŞLEŞTİRMEYİ BAŞLAT' : 'OYUNU BAŞLAT'}
+                    {selectedWordIds.size > 0 ? `SEÇİLENLERLE EŞLEŞTİR (${selectedWordIds.size})` : selectedNotebook ? 'EŞLEŞTİRMEYİ BAŞLAT' : 'OYUNU BAŞLAT'}
                   </button>
                 </div>
 
@@ -1442,7 +2264,7 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
                       <HelpCircle className="w-7 h-7 text-amber-400" />
                     </div>
                     <h3 className="text-lg font-black uppercase tracking-tight">
-                      {selectedNotebook ? `${selectedNotebook.name} Mini Sınavı` : 'Mini Kelime Sınavı'}
+                      {selectedNotebook ? `${selectedNotebook.name} Puanlı Sınavı` : 'Puanlı Mini Test'}
                     </h3>
                     <p className="text-neutral-400 text-xs mt-2 leading-relaxed font-bold">
                       {selectedNotebook
@@ -1451,10 +2273,10 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
                     </p>
                   </div>
                   <button
-                    onClick={startQuizGame}
-                    className="w-full mt-6 py-3.5 bg-amber-500 hover:bg-amber-400 text-neutral-950 rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer"
+                    onClick={() => startQuizGame()}
+                    className="w-full mt-6 py-3.5 bg-amber-500 hover:bg-amber-400 text-neutral-950 rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer shadow-md shadow-amber-500/20 active:scale-98"
                   >
-                    {selectedNotebook ? 'DEFTER SINAVINI BAŞLAT' : 'SINAVI BAŞLAT'}
+                    {selectedWordIds.size > 0 ? `SEÇİLENLERLE SINAV (${selectedWordIds.size})` : selectedNotebook ? 'DEFTER SINAVINI BAŞLAT' : 'SINAVI BAŞLAT'}
                   </button>
                 </div>
 
@@ -1478,137 +2300,164 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
               <ArrowLeft className="w-4 h-4" />
               ATÖLYEYE GÖZ AT
             </button>
-            <div className="font-bold text-xs uppercase text-neutral-500">
-              Mevcut Eğitim: <span className="text-indigo-400 font-black">
-                {selectedNotebook ? `${selectedNotebook.name} ` : ''}
-                {activeGame === 'flashcards' ? 'Flaşkartları' : activeGame === 'matching' ? 'Eşleştirme Oyunu' : 'Mini Sınavı'}
-              </span>
+            <div className="font-bold text-xs uppercase text-neutral-400">
+              {gameSourceTitle ? (
+                <span>Eğitim: <span className="text-amber-400 font-black">{gameSourceTitle}</span> • <span className="text-indigo-400 font-black">{activeGame === 'flashcards' ? 'Flaşkartlar' : activeGame === 'matching' ? 'Eşleştirme Oyunu' : 'Puanlı Sınav'}</span></span>
+              ) : (
+                <span>Eğitim: <span className="text-indigo-400 font-black">{selectedNotebook ? `${selectedNotebook.name} ` : ''}{activeGame === 'flashcards' ? 'Flaşkartları' : activeGame === 'matching' ? 'Eşleştirme Oyunu' : 'Mini Sınavı'}</span></span>
+              )}
             </div>
           </div>
 
           <AnimatePresence mode="wait">
             {/* 1. FLASHCARDS SCREEN */}
-            {activeGame === 'flashcards' && (
-              <motion.div
-                key="flash"
-                initial={{ opacity: 0, y: 15 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="space-y-6"
-              >
-                <div className="perspective-1000">
-                  <motion.div
-                    animate={{ rotateY: isFlipped ? 180 : 0 }}
-                    transition={{ type: "spring", stiffness: 260, damping: 20 }}
-                    style={{ transformStyle: "preserve-3d" }}
-                    onClick={() => setIsFlipped(!isFlipped)}
-                    className="relative w-full h-[280px] sm:h-[350px] cursor-pointer"
-                  >
-                    {/* FRONT */}
+            {activeGame === 'flashcards' && (() => {
+              const flashPool = activeFlashcardWords.length > 0 ? activeFlashcardWords : filteredWords;
+              const currentWord = flashPool[flashcardIndex];
+
+              return (
+                <motion.div
+                  key="flash"
+                  initial={{ opacity: 0, y: 15 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  className="space-y-4"
+                >
+                  {/* Sleek progress bar */}
+                  <div className="w-full bg-neutral-900 rounded-full h-1.5 overflow-hidden border border-white/5">
                     <div 
-                      style={{ backfaceVisibility: "hidden" }}
-                      className="absolute inset-0 bg-neutral-900 border border-white/5 rounded-[3rem] p-8 flex flex-col justify-between items-center text-center shadow-2xl"
+                      className="bg-gradient-to-r from-indigo-500 to-indigo-400 h-full rounded-full transition-all duration-300"
+                      style={{ width: `${Math.round(((flashcardIndex + 1) / Math.max(1, flashPool.length)) * 100)}%` }}
+                    />
+                  </div>
+
+                  <div className="perspective-1000">
+                    <motion.div
+                      animate={{ rotateY: isFlipped ? 180 : 0 }}
+                      transition={{ type: "spring", stiffness: 260, damping: 20 }}
+                      style={{ transformStyle: "preserve-3d" }}
+                      onClick={() => setIsFlipped(!isFlipped)}
+                      className="relative w-full h-[280px] sm:h-[350px] cursor-pointer"
                     >
-                      <span className="text-[10px] font-black tracking-widest text-[#6366f1] uppercase">İNGİLİZCE KELİME</span>
-                      
-                      <div className="space-y-3">
-                        <h2 className="text-3xl md:text-5xl font-black uppercase text-white leading-tight">
-                          {filteredWords[flashcardIndex]?.word}
-                        </h2>
-                        {filteredWords[flashcardIndex]?.category && (
-                          <span className="inline-block text-[9px] bg-neutral-800 text-neutral-400 px-3 py-1 rounded-full font-black uppercase tracking-wider">
-                            {filteredWords[flashcardIndex]?.category}
-                          </span>
-                        )}
+                      {/* FRONT */}
+                      <div 
+                        style={{ backfaceVisibility: "hidden" }}
+                        className="absolute inset-0 bg-neutral-900 border border-white/5 rounded-[3rem] p-8 flex flex-col justify-between items-center text-center shadow-2xl"
+                      >
+                        <span className="text-[10px] font-black tracking-widest text-[#6366f1] uppercase">İNGİLİZCE KELİME</span>
+                        
+                        <div className="space-y-3">
+                          <h2 className="text-3xl md:text-5xl font-black uppercase text-white leading-tight">
+                            {currentWord?.word}
+                          </h2>
+                          {currentWord?.category && (
+                            <span className="inline-block text-[9px] bg-neutral-800 text-neutral-400 px-3 py-1 rounded-full font-black uppercase tracking-wider">
+                              {currentWord?.category}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col items-center space-y-1.5">
+                          <div className="flex items-center space-x-2">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                speakWord(currentWord?.word);
+                              }}
+                              className="w-10 h-10 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-400 rounded-full flex items-center justify-center transition-all shadow-lg cursor-pointer"
+                            >
+                              <Volume2 className="w-5 h-5" />
+                            </button>
+                            <span className="text-neutral-500 text-[10px] font-black uppercase">({flashcardIndex + 1} / {flashPool.length})</span>
+                          </div>
+                          <span className="text-neutral-500 text-[9px] font-bold uppercase tracking-wider">Çevirmek için dokunun 👆</span>
+                        </div>
                       </div>
 
-                      <div className="flex items-center space-x-2">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speakWord(filteredWords[flashcardIndex]?.word);
-                          }}
-                          className="w-10 h-10 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-400 rounded-full flex items-center justify-center transition-all shadow-lg cursor-pointer"
-                        >
-                          <Volume2 className="w-5 h-5" />
-                        </button>
-                        <span className="text-neutral-500 text-[10px] font-black uppercase">({flashcardIndex + 1} / {filteredWords.length})</span>
-                      </div>
-                    </div>
-
-                    {/* BACK */}
-                    <div 
-                      style={{ backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}
-                      className="absolute inset-0 bg-neutral-900 border border-emerald-500/20 rounded-[3rem] p-8 flex flex-col justify-between items-center text-center shadow-2xl"
-                    >
-                      <span className="text-[10px] font-black tracking-widest text-emerald-400 uppercase">TÜRKÇE ANLAMI</span>
-                      
-                      <div className="space-y-4">
-                        <h2 className="text-3xl md:text-4xl font-black uppercase text-emerald-400 leading-tight">
-                          {filteredWords[flashcardIndex]?.translation}
-                        </h2>
-                        {filteredWords[flashcardIndex]?.example && (() => {
-                          const parsed = parseExample(filteredWords[flashcardIndex].example);
-                          return (
-                            <div className="space-y-2 max-w-sm text-center">
-                              {parsed.en && (
-                                <div className="flex items-center justify-center gap-1.5 max-w-sm mx-auto">
-                                  <p className="text-xs text-neutral-300 italic font-semibold leading-relaxed">
-                                    "{parsed.en}"
+                      {/* BACK */}
+                      <div 
+                        style={{ backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}
+                        className="absolute inset-0 bg-neutral-900 border border-emerald-500/20 rounded-[3rem] p-8 flex flex-col justify-between items-center text-center shadow-2xl"
+                      >
+                        <span className="text-[10px] font-black tracking-widest text-emerald-400 uppercase">TÜRKÇE ANLAMI</span>
+                        
+                        <div className="space-y-4">
+                          <h2 className="text-3xl md:text-4xl font-black uppercase text-emerald-400 leading-tight">
+                            {currentWord?.translation}
+                          </h2>
+                          {currentWord?.example && (() => {
+                            const parsed = parseExample(currentWord.example);
+                            return (
+                              <div className="space-y-2 max-w-sm text-center">
+                                {parsed.en && (
+                                  <div className="flex items-center justify-center gap-1.5 max-w-sm mx-auto">
+                                    <p className="text-xs text-neutral-300 italic font-semibold leading-relaxed">
+                                      "{parsed.en}"
+                                    </p>
+                                    <button
+                                      onClick={(e) => { e.stopPropagation(); speakWord(parsed.en); }}
+                                      className="p-1 rounded bg-white/5 hover:bg-neutral-800 text-neutral-400 hover:text-indigo-400 transition-colors cursor-pointer shrink-0"
+                                      title="Cümleyi Seslendir"
+                                    >
+                                      <Volume2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                                {parsed.tr && (
+                                  <p className="text-xs text-emerald-400 font-semibold leading-relaxed">
+                                    ({parsed.tr})
                                   </p>
-                                  <button
-                                    onClick={(e) => { e.stopPropagation(); speakWord(parsed.en); }}
-                                    className="p-1 rounded bg-white/5 hover:bg-neutral-800 text-neutral-400 hover:text-indigo-450 transition-colors cursor-pointer shrink-0"
-                                    title="Cümleyi Seslendir"
-                                  >
-                                    <Volume2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              )}
-                              {parsed.tr && (
-                                <p className="text-xs text-emerald-450 font-semibold leading-relaxed">
-                                  ({parsed.tr})
-                                </p>
-                              )}
-                              {parsed.note && (
-                                <div className="p-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-[9px] text-indigo-300 font-bold leading-relaxed flex items-start text-left gap-1 mt-1 mx-auto max-w-xs">
-                                  <span className="shrink-0">💡</span>
-                                  <span>{parsed.note}</span>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
+                                )}
+                                {parsed.note && (
+                                  <div className="p-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-[9px] text-indigo-300 font-bold leading-relaxed flex items-start text-left gap-1 mt-1 mx-auto max-w-xs">
+                                    <span className="shrink-0">💡</span>
+                                    <span>{parsed.note}</span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        <span className="text-neutral-500 text-[10px] font-black uppercase">Tıklayarak Cevabı Kapat</span>
                       </div>
+                    </motion.div>
+                  </div>
 
-                      <span className="text-neutral-500 text-[10px] font-black uppercase">Tıklayarak Cevabı Kapat</span>
-                    </div>
-                  </motion.div>
-                </div>
-
-                {/* CONTROLS */}
-                <div className="flex items-center justify-between gap-4">
-                  <button
-                    onClick={() => {
-                      setIsFlipped(false);
-                      setFlashcardIndex(prev => (prev - 1 + filteredWords.length) % filteredWords.length);
-                    }}
-                    className="flex-1 py-4 bg-neutral-900 hover:bg-neutral-800 text-white rounded-2xl font-black text-xs uppercase tracking-widest active:scale-95 transition-all cursor-pointer"
-                  >
-                    Önceki Kart
-                  </button>
-                  <button
-                    onClick={() => {
-                      setIsFlipped(false);
-                      setFlashcardIndex(prev => (prev + 1) % filteredWords.length);
-                    }}
-                    className="flex-1 py-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest active:scale-95 transition-all cursor-pointer"
-                  >
-                    Sonraki Kart
-                  </button>
-                </div>
-              </motion.div>
-            )}
+                  {/* CONTROLS */}
+                  <div className="flex items-center justify-between gap-3">
+                    <button
+                      onClick={() => {
+                        setIsFlipped(false);
+                        setFlashcardIndex(prev => (prev - 1 + flashPool.length) % flashPool.length);
+                      }}
+                      className="flex-1 py-4 bg-neutral-900 hover:bg-neutral-800 text-white rounded-2xl font-black text-xs uppercase tracking-widest active:scale-95 transition-all cursor-pointer"
+                    >
+                      Önceki Kart
+                    </button>
+                    <button
+                      onClick={() => {
+                        setIsFlipped(false);
+                        setFlashcardIndex(Math.floor(Math.random() * flashPool.length));
+                      }}
+                      title="Rastgele Karıştır"
+                      className="px-4 py-4 bg-neutral-900 hover:bg-neutral-800 text-indigo-400 hover:text-white rounded-2xl font-black text-xs transition-all active:scale-95 cursor-pointer border border-white/5"
+                    >
+                      <Shuffle className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        setIsFlipped(false);
+                        setFlashcardIndex(prev => (prev + 1) % flashPool.length);
+                      }}
+                      className="flex-1 py-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest active:scale-95 transition-all cursor-pointer shadow-lg shadow-indigo-600/20"
+                    >
+                      Sonraki Kart
+                    </button>
+                  </div>
+                </motion.div>
+              );
+            })()}
 
             {/* 2. MATCHING GAME SCREEN */}
             {activeGame === 'matching' && (
@@ -1631,38 +2480,69 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
                   </div>
                 </div>
 
-                {matchedIds.length === 6 ? (
-                  <div className="bg-neutral-900/40 p-8 rounded-[2.5rem] border border-emerald-500/20 text-center space-y-4">
-                    <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto" />
-                    <h3 className="text-2xl font-black uppercase tracking-tighter">MÜKEMMEL EŞLEŞTİRME!</h3>
-                    <p className="text-neutral-400 text-sm font-semibold max-w-sm mx-auto">
-                      Tebrikler! 6 kelimeyi başarıyla {matchingMoves} hamlede ve {matchingTime} saniyede eşleştirdiniz.
+                {matchingCards.length > 0 && matchedIds.length === matchingCards.length / 2 ? (
+                  <div className="bg-neutral-900/40 p-8 rounded-[2.5rem] border border-emerald-500/20 text-center space-y-4 shadow-2xl">
+                    <CheckCircle className="w-16 h-16 text-emerald-400 mx-auto animate-bounce" />
+                    <h3 className="text-2xl font-black uppercase tracking-tight text-white">MÜKEMMEL EŞLEŞTİRME!</h3>
+                    <p className="text-neutral-400 text-sm font-semibold max-w-sm mx-auto leading-relaxed">
+                      Tebrikler! {matchingCards.length / 2} kelimeyi başarıyla eşleştirdiniz.
                     </p>
-                    <button
-                      onClick={startMatchingGame}
-                      className="px-6 py-3 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-widest rounded-xl transition-all cursor-pointer"
-                    >
-                      Tekrar Oyna
-                    </button>
+
+                    <div className="grid grid-cols-3 gap-3 max-w-md mx-auto bg-neutral-950/60 p-4 rounded-2xl border border-white/5">
+                      <div className="text-center">
+                        <span className="text-[10px] text-amber-400 font-black uppercase tracking-wider block">KAZANILAN PUAN</span>
+                        <span className="text-2xl font-black text-amber-400">+{matchingPoints}</span>
+                      </div>
+                      <div className="text-center border-x border-white/5">
+                        <span className="text-[10px] text-indigo-400 font-black uppercase tracking-wider block">HAMLE</span>
+                        <span className="text-2xl font-black text-white">{matchingMoves}</span>
+                      </div>
+                      <div className="text-center">
+                        <span className="text-[10px] text-emerald-400 font-black uppercase tracking-wider block">SÜRE</span>
+                        <span className="text-2xl font-black text-white">{matchingTime}s</span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
+                      <button
+                        onClick={() => startMatchingGame()}
+                        className="px-6 py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-widest rounded-xl transition-all cursor-pointer shadow-lg shadow-emerald-600/20"
+                      >
+                        Tekrar Oyna
+                      </button>
+                      <button
+                        onClick={() => {
+                          setActiveGame(null);
+                          setIsTimerActive(false);
+                        }}
+                        className="px-6 py-3.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer"
+                      >
+                        Atölyeye Dön
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-3">
                     {matchingCards.map(card => {
                       const isMatched = matchedIds.includes(card.wordId);
                       const isSelected = selectedCard?.id === card.id;
+                      const isMismatched = mismatchedIds.includes(card.id);
+
+                      let cardStyle = 'bg-neutral-900 border-white/5 text-white hover:border-neutral-700 hover:bg-neutral-900/80 cursor-pointer';
+                      if (isMatched) {
+                        cardStyle = 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400/50 cursor-not-allowed opacity-40';
+                      } else if (isMismatched) {
+                        cardStyle = 'bg-red-500/25 border-red-500 text-red-300 animate-pulse scale-95 shadow-lg shadow-red-500/20';
+                      } else if (isSelected) {
+                        cardStyle = 'bg-indigo-600 border-indigo-400 text-white shadow-lg shadow-indigo-600/30 scale-102 ring-2 ring-indigo-400';
+                      }
 
                       return (
                         <button
                           key={card.id}
                           onClick={() => handleCardClick(card)}
                           disabled={isMatched}
-                          className={`p-4 min-h-[75px] rounded-2xl border flex items-center justify-center text-center font-black text-xs md:text-sm uppercase tracking-tight transition-all active:scale-95 ${
-                            isMatched
-                              ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400/50 cursor-not-allowed opacity-40'
-                              : isSelected
-                                ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-600/20 scale-102'
-                                : 'bg-neutral-900 border-white/5 text-white hover:border-neutral-700 hover:bg-neutral-900/80 cursor-pointer'
-                          }`}
+                          className={`p-4 min-h-[75px] rounded-2xl border flex items-center justify-center text-center font-black text-xs md:text-sm uppercase tracking-tight transition-all active:scale-95 ${cardStyle}`}
                         >
                           {card.text}
                         </button>
@@ -1675,82 +2555,164 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
 
             {/* 3. QUIZ SCREEN */}
             {activeGame === 'quiz' && (
-              <motion.div
-                key="quiz"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                className="space-y-6"
-              >
-                {/* Score badge bar */}
-                <div className="flex items-center justify-between bg-neutral-900/60 px-5 py-3 rounded-2xl border border-white/5">
-                  <span className="text-[10px] text-neutral-400 font-black uppercase tracking-widest">
-                    SORU {currentQuizIndex + 1} / {quizQuestions.length}
-                  </span>
-                  <div className="flex items-center space-x-3 text-xs font-bold font-mono">
-                    <span className="text-emerald-400">Doğru: {quizScore.correct}</span>
-                    <span className="text-neutral-600">•</span>
-                    <span className="text-red-400">Yanlış: {quizScore.wrong}</span>
+              quizFinished ? (
+                <motion.div
+                  key="quiz-finished"
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  className="bg-neutral-900 border border-white/5 p-8 rounded-[2.5rem] text-center space-y-6 shadow-2xl"
+                >
+                  <div className="w-20 h-20 bg-amber-500/10 border border-amber-500/30 rounded-3xl flex items-center justify-center mx-auto text-amber-400 shadow-xl shadow-amber-500/10">
+                    <Trophy className="w-10 h-10 animate-bounce" />
                   </div>
-                </div>
+                  <div>
+                    <h3 className="text-2xl sm:text-3xl font-black uppercase text-white tracking-tight">
+                      SINAV TAMAMLANDI!
+                    </h3>
+                    <p className="text-neutral-400 text-xs sm:text-sm font-semibold mt-1">
+                      {gameSourceTitle ? `${gameSourceTitle} üzerinden sınandınız.` : selectedNotebook ? `"${selectedNotebook.name}" defterinizdeki kelimelerle sınandınız.` : 'Genel kelime haznenizden sınandınız.'}
+                    </p>
+                  </div>
 
-                <div className="bg-neutral-900 border border-white/5 p-6 sm:p-8 rounded-[2.5rem] space-y-6 shadow-xl">
-                  {/* Speaker and word */}
-                  <div className="flex flex-col items-center text-center space-y-3">
+                  <div className="grid grid-cols-3 gap-3 max-w-md mx-auto bg-neutral-950/60 p-4 rounded-2xl border border-white/5">
+                    <div className="text-center">
+                      <span className="text-[10px] text-amber-400 font-black uppercase tracking-wider block">TOPLAM PUAN</span>
+                      <span className="text-2xl font-black text-amber-400">{quizScore.points}</span>
+                    </div>
+                    <div className="text-center border-x border-white/5">
+                      <span className="text-[10px] text-emerald-400 font-black uppercase tracking-wider block">DOĞRU</span>
+                      <span className="text-2xl font-black text-white">{quizScore.correct}</span>
+                    </div>
+                    <div className="text-center">
+                      <span className="text-[10px] text-red-400 font-black uppercase tracking-wider block">YANLIŞ</span>
+                      <span className="text-2xl font-black text-white">{quizScore.wrong}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-center gap-4 text-xs font-bold text-neutral-400">
+                    {quizScore.maxStreak >= 2 && (
+                      <span className="px-3 py-1 bg-amber-500/10 text-amber-300 rounded-full border border-amber-500/20">
+                        🔥 En Yüksek Seri: {quizScore.maxStreak}x
+                      </span>
+                    )}
+                    <span className="px-3 py-1 bg-indigo-500/10 text-indigo-300 rounded-full border border-indigo-500/20">
+                      🎯 Başarı Oranı: %{Math.round((quizScore.correct / Math.max(1, quizQuestions.length)) * 100)}
+                    </span>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs font-bold leading-relaxed max-w-md mx-auto">
+                    {quizScore.correct === quizQuestions.length
+                      ? "🌟 Kusursuz Başarı! Tüm kelimeleri eksiksiz ve doğru yanıtladınız."
+                      : quizScore.correct >= Math.ceil(quizQuestions.length * 0.7)
+                        ? "👏 Harika Sonuç! Kelime bilginiz ve refleksleriniz oldukça güçlü."
+                        : "💪 İyi bir pratik oldu! Yanlış yaptığınız kelimeleri tekrar çözerek pekiştirebilirsiniz."}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
                     <button
-                      onClick={() => speakWord(quizQuestions[currentQuizIndex].word)}
-                      className="w-12 h-12 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-400 rounded-full flex items-center justify-center transition-all cursor-pointer"
+                      onClick={() => startQuizGame()}
+                      className="px-6 py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer shadow-lg shadow-indigo-600/20"
                     >
-                      <Volume2 className="w-5 h-5 animate-pulse" />
+                      Tekrar Çöz
                     </button>
-                    <span className="text-[9px] text-[#818cf8] font-black uppercase tracking-widest">Bu Kelimenin Türkçe Anlamı Nedir?</span>
-                    <h2 className="text-3xl md:text-5xl font-black uppercase text-white tracking-tighter">
-                      {quizQuestions[currentQuizIndex].word}
-                    </h2>
+                    <button
+                      onClick={() => {
+                        setActiveGame(null);
+                        setQuizFinished(false);
+                      }}
+                      className="px-6 py-3.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer"
+                    >
+                      Atölyeye Dön
+                    </button>
+                  </div>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="quiz"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  className="space-y-6"
+                >
+                  {/* Score badge bar */}
+                  <div className="flex items-center justify-between bg-neutral-900/60 px-5 py-3 rounded-2xl border border-white/5">
+                    <div className="flex items-center space-x-2">
+                      <span className="text-[10px] text-neutral-400 font-black uppercase tracking-widest">
+                        SORU {currentQuizIndex + 1} / {quizQuestions.length}
+                      </span>
+                      {quizScore.streak >= 2 && (
+                        <span className="text-[10px] bg-amber-500/20 border border-amber-500/30 text-amber-300 px-2 py-0.5 rounded-full font-black flex items-center gap-1 animate-pulse">
+                          🔥 {quizScore.streak}x SERİ
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center space-x-3 text-xs font-bold font-mono">
+                      <span className="text-amber-400 font-black">⭐️ {quizScore.points} P</span>
+                      <span className="text-neutral-600">•</span>
+                      <span className="text-emerald-400">✓ {quizScore.correct}</span>
+                      <span className="text-neutral-600">•</span>
+                      <span className="text-red-400">✗ {quizScore.wrong}</span>
+                    </div>
                   </div>
 
-                  {/* Options */}
-                  <div className="grid grid-cols-1 gap-3 pt-4">
-                    {quizQuestions[currentQuizIndex].options.map((opt: string, optIdx: number) => {
-                      const isCorrectAnswer = optIdx === quizQuestions[currentQuizIndex].correctAnswer;
-                      const isSelectedAnswer = optIdx === selectedQuizAnswer;
-                      
-                      let btnStyle = 'bg-neutral-950 border-white/5 text-white hover:border-neutral-700';
-                      if (isAnswerRevealed) {
-                        if (isCorrectAnswer) btnStyle = 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400';
-                        else if (isSelectedAnswer) btnStyle = 'bg-red-500/15 border-red-500/30 text-red-500';
-                        else btnStyle = 'bg-neutral-950/40 border-transparent text-neutral-500 active:scale-100 cursor-not-allowed';
-                      }
+                  <div className="bg-neutral-900 border border-white/5 p-6 sm:p-8 rounded-[2.5rem] space-y-6 shadow-xl">
+                    {/* Speaker and word */}
+                    <div className="flex flex-col items-center text-center space-y-3">
+                      <button
+                        onClick={() => speakWord(quizQuestions[currentQuizIndex].word)}
+                        className="w-12 h-12 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-400 rounded-full flex items-center justify-center transition-all cursor-pointer"
+                      >
+                        <Volume2 className="w-5 h-5 animate-pulse" />
+                      </button>
+                      <span className="text-[9px] text-[#818cf8] font-black uppercase tracking-widest">Bu Kelimenin Türkçe Anlamı Nedir?</span>
+                      <h2 className="text-3xl md:text-5xl font-black uppercase text-white tracking-tighter">
+                        {quizQuestions[currentQuizIndex].word}
+                      </h2>
+                    </div>
 
-                      return (
-                        <button
-                          key={optIdx}
-                          disabled={isAnswerRevealed}
-                          onClick={() => handleSelectQuizAnswer(optIdx)}
-                          className={`w-full p-4 rounded-2xl border text-left font-semibold text-sm transition-all flex items-center justify-between active:scale-98 ${btnStyle} ${!isAnswerRevealed ? 'cursor-pointer' : ''}`}
-                        >
-                          <span className="flex items-center space-x-3">
-                            <span className="font-bold text-xs uppercase text-neutral-500">{['A', 'B', 'C', 'D'][optIdx]})</span>
-                            <span>{opt}</span>
-                          </span>
-                          
-                          {isAnswerRevealed && isCorrectAnswer && <Check className="w-4 h-4 text-emerald-400 shrink-0" />}
-                          {isAnswerRevealed && isSelectedAnswer && !isCorrectAnswer && <X className="w-4 h-4 text-red-500 shrink-0" />}
-                        </button>
-                      );
-                    })}
+                    {/* Options */}
+                    <div className="grid grid-cols-1 gap-3 pt-4">
+                      {quizQuestions[currentQuizIndex].options.map((opt: string, optIdx: number) => {
+                        const isCorrectAnswer = optIdx === quizQuestions[currentQuizIndex].correctAnswer;
+                        const isSelectedAnswer = optIdx === selectedQuizAnswer;
+                        
+                        let btnStyle = 'bg-neutral-950 border-white/5 text-white hover:border-neutral-700';
+                        if (isAnswerRevealed) {
+                          if (isCorrectAnswer) btnStyle = 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400';
+                          else if (isSelectedAnswer) btnStyle = 'bg-red-500/15 border-red-500/30 text-red-500';
+                          else btnStyle = 'bg-neutral-950/40 border-transparent text-neutral-500 active:scale-100 cursor-not-allowed';
+                        }
+
+                        return (
+                          <button
+                            key={optIdx}
+                            disabled={isAnswerRevealed}
+                            onClick={() => handleSelectQuizAnswer(optIdx)}
+                            className={`w-full p-4 rounded-2xl border text-left font-semibold text-sm transition-all flex items-center justify-between active:scale-98 ${btnStyle} ${!isAnswerRevealed ? 'cursor-pointer' : ''}`}
+                          >
+                            <span className="flex items-center space-x-3">
+                              <span className="font-bold text-xs uppercase text-neutral-500">{['A', 'B', 'C', 'D'][optIdx]})</span>
+                              <span>{opt}</span>
+                            </span>
+                            
+                            {isAnswerRevealed && isCorrectAnswer && <Check className="w-4 h-4 text-emerald-400 shrink-0" />}
+                            {isAnswerRevealed && isSelectedAnswer && !isCorrectAnswer && <X className="w-4 h-4 text-red-500 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
 
-                {isAnswerRevealed && (
-                  <button
-                    onClick={handleNextQuiz}
-                    className="w-full py-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl shadow-indigo-600/10 cursor-pointer"
-                  >
-                    {currentQuizIndex + 1 < quizQuestions.length ? 'Sonraki Soru' : 'Sınavı Tamamla'}
-                  </button>
-                )}
-              </motion.div>
+                  {isAnswerRevealed && (
+                    <button
+                      onClick={handleNextQuiz}
+                      className="w-full py-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl shadow-indigo-600/10 cursor-pointer"
+                    >
+                      {currentQuizIndex + 1 < quizQuestions.length ? 'Sonraki Soru' : 'Sınavı Tamamla'}
+                    </button>
+                  )}
+                </motion.div>
+              )
             )}
           </AnimatePresence>
         </div>
@@ -1938,6 +2900,137 @@ export default function VocabWorkshop({ userProfile, onBack }: VocabWorkshopProp
                   className="w-full py-4 mt-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer"
                 >
                   DEFTERİ OLUŞTUR
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* --- EDIT WORD MODAL --- */}
+      <AnimatePresence>
+        {showEditModal && editingWord && (
+          <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-neutral-950/80 backdrop-blur-md" onClick={() => setShowEditModal(false)} />
+            
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-neutral-900 border border-white/10 w-full max-w-md rounded-[2.5rem] p-6 sm:p-8 relative z-10 text-left overflow-hidden shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-white/5 pb-4 mb-6">
+                <div className="flex items-center space-x-2.5">
+                  <Edit3 className="w-5 h-5 text-amber-400" />
+                  <h3 className="text-lg font-black uppercase tracking-tight text-white">KELİMEYİ DÜZENLE</h3>
+                </div>
+                <button
+                  onClick={() => setShowEditModal(false)}
+                  className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-neutral-400 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveEdit} className="space-y-4">
+                <div>
+                  <label className="text-[10px] text-neutral-400 font-black uppercase tracking-widest block mb-2 flex items-center justify-between">
+                    <span>YABANCI KELİME (WORD / EN)</span>
+                    <button
+                      type="button"
+                      onClick={handleTranslateEditingWord}
+                      disabled={isTranslatingEdit || !editingWord.word.trim()}
+                      className="text-[9px] font-black text-indigo-400 hover:text-indigo-300 uppercase flex items-center underline ml-2 cursor-pointer disabled:text-neutral-600 transition-colors"
+                    >
+                      {isTranslatingEdit ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin mr-1" />
+                          Çevriliyor...
+                        </>
+                      ) : (
+                        <>
+                          <Languages className="w-3 h-3 mr-1" />
+                          OTOMATİK ÇEVİR & ALGILA
+                        </>
+                      )}
+                    </button>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingWord.word}
+                    onChange={(e) => setEditingWord({ ...editingWord, word: e.target.value })}
+                    className="w-full bg-neutral-950 border border-white/5 p-3.5 rounded-xl font-bold text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-white shadow-inner placeholder-neutral-600 focus:border-indigo-500 transition-all"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] text-neutral-400 font-black uppercase tracking-widest block mb-2">TÜRKÇE ANLAMI (TRANSLATION / TR)</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingWord.translation}
+                    onChange={(e) => setEditingWord({ ...editingWord, translation: e.target.value })}
+                    className="w-full bg-neutral-950 border border-white/5 p-3.5 rounded-xl font-bold text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-white shadow-inner placeholder-neutral-600 focus:border-indigo-500 transition-all"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-[10px] text-neutral-400 font-black uppercase tracking-widest block mb-2">KATEGORİ</label>
+                    <select
+                      value={editingWord.category || 'Kelime'}
+                      onChange={(e) => setEditingWord({ ...editingWord, category: e.target.value })}
+                      className="w-full bg-neutral-950 border border-white/5 p-3.5 rounded-xl font-bold text-xs focus:ring-2 focus:ring-indigo-500 outline-none text-neutral-300"
+                    >
+                      {textCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] text-neutral-400 font-black uppercase tracking-widest block mb-2 font-black">DEFTERİ DEĞİŞTİR</label>
+                    <select
+                      value={editingWord.notebookId || 'default'}
+                      disabled={!editingWord.isPersonal}
+                      onChange={(e) => setEditingWord({ ...editingWord, notebookId: e.target.value })}
+                      className="w-full bg-neutral-950 border border-white/5 p-3.5 rounded-xl font-bold text-xs focus:ring-2 focus:ring-indigo-500 outline-none text-neutral-300 disabled:opacity-50"
+                    >
+                      {notebooks.map(book => <option key={book.id} value={book.id}>{book.name}</option>)}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] text-neutral-400 font-black uppercase tracking-widest block mb-2">ÖRNEK CÜMLE (OPSİYONEL)</label>
+                  <textarea
+                    value={editingWord.example || ''}
+                    onChange={(e) => setEditingWord({ ...editingWord, example: e.target.value })}
+                    rows={2}
+                    className="w-full bg-neutral-950 border border-white/5 p-3.5 rounded-xl font-semibold text-xs focus:ring-2 focus:ring-indigo-500 outline-none text-white shadow-inner placeholder-neutral-600 resize-none"
+                  />
+                </div>
+
+                {editStatus.type && (
+                  <div className={`p-4 rounded-xl text-center font-bold text-xs ${
+                    editStatus.type === 'success' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-red-500/10 text-red-400 border border-red-500/20'
+                  }`}>
+                    {editStatus.message}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isSavingEdit}
+                  className="w-full py-4 mt-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer flex items-center justify-center space-x-2 disabled:opacity-50"
+                >
+                  {isSavingEdit ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>KAYDEDİLİYOR...</span>
+                    </>
+                  ) : (
+                    <span>GÜNCELLEMEYİ KAYDET</span>
+                  )}
                 </button>
               </form>
             </motion.div>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { UserProfile } from '../types';
-import { BookOpen, Shield, LogOut, User as UserIcon, Link, XCircle, Maximize2, Minimize2, Trophy, Puzzle, Download, Smartphone, Share, QrCode, RefreshCw, Sparkles, Brain, Bookmark } from 'lucide-react';
+import { BookOpen, Shield, LogOut, User as UserIcon, Link, XCircle, Maximize2, Minimize2, Trophy, Puzzle, Download, Smartphone, Share, QrCode, RefreshCw, Sparkles, Brain, Bookmark, Bot } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { QRCodeSVG } from 'qrcode.react';
 import { motion } from 'motion/react';
@@ -17,9 +17,10 @@ interface NavbarProps {
   graduationBadgeCount?: number;
   onHome?: () => void;
   onNotificationClick: (notification: any) => void;
+  onOpenPWADebug?: () => void;
 }
 
-export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab, graduationBadgeCount, onHome, onNotificationClick }: NavbarProps) {
+export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab, graduationBadgeCount, onHome, onNotificationClick, onOpenPWADebug }: NavbarProps) {
   const { theme } = useTheme();
   const [isScrolled, setIsScrolled] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -266,6 +267,13 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
     }
   ];
 
+  bottomNavItems.push({
+    id: 'vocab-workshop',
+    label: 'Kelime Defteri',
+    icon: Bookmark,
+    tag: 'vocab-workshop'
+  });
+
   if (userProfile?.role === 'admin') {
     bottomNavItems.push({
       id: 'visual-workshop',
@@ -278,13 +286,6 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
       label: 'Yönetici',
       icon: Shield,
       tag: 'admin'
-    });
-  } else {
-    bottomNavItems.push({
-      id: 'vocab-workshop',
-      label: 'Kelime Atölye',
-      icon: Bookmark,
-      tag: 'vocab-workshop'
     });
   }
 
@@ -368,25 +369,25 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
               <span>Çocuk Atölyesi</span>
             </button>
 
-            {userProfile?.role === 'admin' ? (
+            <button
+              onClick={() => setActiveTab('vocab-workshop')}
+              className={`px-2 py-1.5 md:px-4 md:py-2 rounded-full text-xs md:text-sm font-medium transition-all duration-75 active:scale-95 flex items-center space-x-1 shrink-0 ${
+                activeTab === 'vocab-workshop' ? 'bg-emerald-50 text-emerald-700 font-bold border border-emerald-100/50' : 'text-neutral-500 hover:text-neutral-900'
+              }`}
+            >
+              <Brain className="w-3.5 h-3.5 md:w-4 h-4 text-emerald-500" />
+              <span>Kelime Defteri</span>
+            </button>
+
+            {userProfile?.role === 'admin' && (
               <button
                 onClick={() => setActiveTab('visual-workshop')}
                 className={`px-2 py-1.5 md:px-4 md:py-2 rounded-full text-xs md:text-sm font-medium transition-all duration-75 active:scale-95 flex items-center space-x-1 shrink-0 ${
-                  activeTab === 'visual-workshop' ? 'bg-indigo-55 hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-100/50' : 'text-neutral-500 hover:text-neutral-950'
+                  activeTab === 'visual-workshop' ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-100/50' : 'text-neutral-500 hover:text-neutral-950'
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5 md:w-4 h-4" />
                 <span>Görsel & PDF Atölyesi</span>
-              </button>
-            ) : (
-              <button
-                onClick={() => setActiveTab('vocab-workshop')}
-                className={`px-2 py-1.5 md:px-4 md:py-2 rounded-full text-xs md:text-sm font-medium transition-all duration-75 active:scale-95 flex items-center space-x-1 shrink-0 ${
-                  activeTab === 'vocab-workshop' ? 'bg-emerald-50 text-emerald-700 font-bold border border-emerald-100/50' : 'text-neutral-500 hover:text-neutral-955'
-                }`}
-              >
-                <Brain className="w-3.5 h-3.5 md:w-4 h-4 text-emerald-500" />
-                <span>Kelime Atölyesi</span>
               </button>
             )}
 
@@ -404,6 +405,14 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
                   <span>Panel</span>
                 </button>
                 <button
+                  onClick={onOpenPWADebug}
+                  className="hidden sm:flex items-center space-x-1 px-2.5 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200/70 rounded-full text-xs font-black transition-all active:scale-95 cursor-pointer"
+                  title="PWA İndirme Teşhis Yapay Zekası (Sadece Yönetici)"
+                >
+                  <Bot className="w-3.5 h-3.5 text-purple-600 animate-pulse" />
+                  <span>PWA Teşhis YZ</span>
+                </button>
+                <button
                   onClick={copyShareLink}
                   className="p-1.5 text-blue-500 hover:bg-blue-50 rounded-full transition-all duration-75 active:scale-90"
                   title="Paylaşım Linkini Kopyala"
@@ -416,6 +425,15 @@ export default function Navbar({ userProfile, onLogout, activeTab, setActiveTab,
 
           {/* Global Actions - Redesigned with premium large touch targets on mobile */}
           <div className="flex items-center space-x-2 md:space-x-3 shrink-0">
+            {userProfile?.role === 'admin' && (
+              <button 
+                onClick={onOpenPWADebug}
+                className="w-10 h-10 md:w-11 md:h-11 flex items-center justify-center bg-purple-50 border border-purple-200/70 hover:bg-purple-100 text-purple-600 transition-all duration-75 active:scale-90 rounded-2xl shadow-sm cursor-pointer"
+                title="PWA İndirme Teşhis Yapay Zekası (Yönetici Özel)"
+              >
+                <Bot className="w-4 h-4 md:w-5 md:h-5" />
+              </button>
+            )}
             {!isStandalone && (
               <button
                 onClick={handleInstallClick}

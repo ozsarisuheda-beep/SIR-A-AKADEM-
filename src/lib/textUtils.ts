@@ -270,3 +270,45 @@ export function pcmToWavBlobUrl(base64Pcm: string, sampleRate: number = 24000): 
   }
 }
 
+/**
+ * Konu Özeti metinlerini slayt ve infografik formatında, her iki yana yaslı (justified)
+ * ve temiz maddeler halinde gösterilecek şekilde optimize eder.
+ * Birbirine yapışmış inline madde işaretlerini (• veya -) alt alta bağımsız slayt maddelerine çevirir.
+ */
+export const formatSlideSummaryText = (text: string): { title?: string; body: string } => {
+  if (!text) return { body: "" };
+  
+  let formatted = repairDisjointedTurkishText(text);
+
+  // Markdown başlığı varsa ayıkla
+  let title: string | undefined = undefined;
+  const headingMatch = formatted.match(/^(?:#+|###)\s*(.+?)(?:\n|$)/);
+  if (headingMatch) {
+    title = headingMatch[1].trim();
+    formatted = formatted.replace(/^(?:#+|###)\s*.+?(?:\n|$)/, '').trim();
+  }
+
+  // İlk satır kısa ve başlık gibiyse ve ardında boşluk/madde geliyorsa
+  if (!title) {
+    const lines = formatted.split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length > 1 && lines[0].length < 120 && !lines[0].startsWith('•') && !lines[0].startsWith('-') && !lines[0].endsWith(':')) {
+      title = lines[0];
+      formatted = lines.slice(1).join('\n\n');
+    }
+  }
+
+  // Metin içinde ardışık veya inline geçen madde işaretlerini (•) alt alta temiz listeye dönüştür
+  // Örn: "...dayanır: • Muhatap ve Makam: ... • Nüfus Dinamikleri: ..."
+  formatted = formatted.replace(/\s*•\s*/g, '\n\n* ');
+  formatted = formatted.replace(/\n\s*-\s+/g, '\n\n* ');
+
+  // Fazla boşlukları toparla
+  formatted = formatted.replace(/\n{3,}/g, '\n\n').trim();
+
+  // Strict keyword formatting uygula
+  formatted = formatExamText(formatted);
+
+  return { title, body: formatted };
+};
+
+

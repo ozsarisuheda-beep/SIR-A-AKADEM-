@@ -10,9 +10,10 @@ let vocabUnsubscribe: any = null;
 
 export const startGlobalVocabSync = () => {
   if (vocabUnsubscribe || isQuotaExceeded) return;
-  const q = query(collection(db, 'global_vocabulary'), orderBy('order', 'asc'), limit(500));
+  const q = query(collection(db, 'global_vocabulary'), limit(10000));
   vocabUnsubscribe = onSnapshot(q, (snapshot) => {
-    globalVocabCache = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as GlobalVocabulary));
+    globalVocabCache = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as GlobalVocabulary))
+      .sort((a, b) => (typeof a.order === 'number' ? a.order : 999999) - (typeof b.order === 'number' ? b.order : 999999));
   }, (error) => {
     handleFirestoreError(error, OperationType.LIST, 'global_vocabulary');
   });

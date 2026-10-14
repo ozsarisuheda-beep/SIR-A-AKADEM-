@@ -237,6 +237,17 @@ async function startServer() {
   app.get("/manifest.webmanifest", sendManifest);
   
   // Explicit PWA Icon Handlers to guarantee WebAPK icon fetch
+  app.get("/pwa-144x144.png", (req, res) => {
+    const iconPath = path.join(process.cwd(), 'public', 'pwa-144x144.png');
+    if (fs.existsSync(iconPath)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(iconPath);
+    }
+    res.status(404).send("Icon not found");
+  });
+
   app.get("/pwa-192x192.png", (req, res) => {
     const iconPath = path.join(process.cwd(), 'public', 'pwa-192x192.png');
     if (fs.existsSync(iconPath)) {
@@ -285,6 +296,17 @@ async function startServer() {
     const iconPath = path.join(process.cwd(), 'public', 'apple-touch-icon.png');
     if (fs.existsSync(iconPath)) {
       res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(iconPath);
+    }
+    res.status(404).send("Icon not found");
+  });
+
+  app.get("/icon.svg", (req, res) => {
+    const iconPath = path.join(process.cwd(), 'public', 'icon.svg');
+    if (fs.existsSync(iconPath)) {
+      res.setHeader('Content-Type', 'image/svg+xml');
       res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
       res.setHeader('Access-Control-Allow-Origin', '*');
       return res.sendFile(iconPath);
@@ -987,32 +1009,28 @@ ${fullText}`;
       const requestedModel = modelId || "gemini-3-flash-preview";
       const availableModels = [
         'gemini-3-flash-preview',
-        'gemini-3.8-flash',
-        'gemini-3.5-flash',
+        'gemini-3.1-pro-preview',
         'gemini-3.1-flash-preview',
         'gemini-3.1-flash-lite',
-        'gemini-3.1-pro-preview',
-        'gemini-3.7-flash',
-        'gemini-3.6-flash',
         'gemini-2.5-flash',
         'gemini-2.5-pro',
-        'gemini-3.1-flash-image'
+        'gemini-3.5-flash',
+        'gemini-3.8-flash'
       ];
 
-      const reqProb = calculateModelSuccessProbability(requestedModel);
+      const isLockedHardQuota = (apiModelPerformanceStats[requestedModel]?.hardQuotaUntil || 0) > Date.now();
       let fallbackChain: string[];
 
-      if (reqProb >= 0.35) {
-        // Requested model is healthy
+      if (!isLockedHardQuota) {
+        // Requested model is not locked in hard quota: always try requested model first!
         const otherModels = availableModels.filter(m => m.toLowerCase() !== requestedModel.toLowerCase());
         otherModels.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
         fallbackChain = [requestedModel, ...otherModels];
       } else {
-        // Requested model recently failed with 429/quota exhaustion and is cooling down.
-        // Sort all models dynamically so working models are tried first.
-        const allCandidates = Array.from(new Set([requestedModel, ...availableModels]));
-        allCandidates.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
-        fallbackChain = allCandidates;
+        // Requested model is currently locked in hard quota cooldown.
+        const otherModels = availableModels.filter(m => m.toLowerCase() !== requestedModel.toLowerCase());
+        otherModels.sort((a, b) => calculateModelSuccessProbability(b) - calculateModelSuccessProbability(a));
+        fallbackChain = [...otherModels, requestedModel];
       }
       console.log(`[SERVER_GEMINI_CALL] Active Bayesian fallback chain generated:`, fallbackChain);
 
@@ -1036,10 +1054,11 @@ ${fullText}`;
         
         let modelAttemptSuccess = false;
         const maxRetries = 1; // 1 quick retry for transient errors, switch to fallback quickly
+        const candidateTimeoutMs = 45000; // 45s strict timeout per candidate attempt to prevent 504 Gateway Timeouts
 
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
           try {
-            const response = await ai.models.generateContent({
+            const callPromise = ai.models.generateContent({
               model: realModelId,
               contents: contents,
               config: {
@@ -1049,6 +1068,12 @@ ${fullText}`;
                 ...generationConfig
               }
             });
+
+            const timeoutPromise = new Promise((_, reject) => {
+              setTimeout(() => reject(new Error(`Model "${realModelId}" zaman aşımına uğradı (${candidateTimeoutMs / 1000}s)`)), candidateTimeoutMs);
+            });
+
+            const response = await Promise.race([callPromise, timeoutPromise]) as any;
 
             successText = (response as any).text || response.candidates?.[0]?.content?.parts?.[0]?.text || "";
             attemptSuccess = true;
@@ -1067,7 +1092,15 @@ ${fullText}`;
             lastError = err;
             const errMsg = (err.message || "").toLowerCase();
 
+            const isTimeout = (
+              errMsg.includes("zaman aşımı") ||
+              errMsg.includes("timed out") ||
+              errMsg.includes("timeout") ||
+              errMsg.includes("abort")
+            );
+
             const isHighDemand = (
+              isTimeout ||
               errMsg.includes("503") ||
               errMsg.includes("high demand") ||
               errMsg.includes("unavailable") ||
@@ -1076,7 +1109,9 @@ ${fullText}`;
               errMsg.includes("temporarily")
             );
 
-            if (isHighDemand) {
+            if (isTimeout) {
+              console.warn(`[SERVER_GEMINI_CALL] Model "${realModelId}" 45s içinde yanıt vermedi (zaman aşımı). Diğer modele hızla geçiliyor...`);
+            } else if (isHighDemand) {
               console.warn(`[SERVER_GEMINI_CALL] Model "${realModelId}" is experiencing 503 high demand. Switching immediately to next fallback candidate...`);
             } else {
               console.warn(`[SERVER_GEMINI_CALL] Model "${realModelId}" attempt ${attempt + 1} failed: "${err.message}"`);
